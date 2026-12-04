@@ -125,3 +125,19 @@ test("sw.js precaches delegation-toggle-ui.js and moved to jarvis-pwa-v17 or lat
   assert.ok(m, "CACHE_NAME is jarvis-pwa-v<N>");
   assert.ok(Number(m![1]) >= 17, `CACHE_NAME is v${m![1]}, expected v17 or later`);
 });
+
+// QA cbf6eea9 on PR #29: the confirm dialog defaults to the safe choice.
+test("the dialog opens on Keep as is, and Enter in the note field never flips", () => {
+  const src = code(read("delegation-toggle-ui.js"));
+  assert.match(src, /document\.getElementById\('jd-keep'\)\.focus\(\);/, "Keep as is has focus on open");
+  assert.doesNotMatch(src, /getElementById\('jd-note'\)\.focus\(\)/, "the note field is not focused on open");
+  assert.doesNotMatch(src, /enterkeyhint/, "the note field carries no enterkeyhint");
+  const noteHandler = src.match(/getElementById\('jd-note'\)\.addEventListener\('keydown', function \(e\) \{([\s\S]*?)\}\);/);
+  assert.ok(noteHandler, "the note field has its keydown handler");
+  assert.doesNotMatch(noteHandler![1], /flip/, "Enter in the note field does not call flip()");
+  assert.match(noteHandler![1], /e\.key === 'Enter'\) e\.preventDefault\(\)/);
+  // flip is reachable only as the Switch button's click handler (plus its own definition).
+  const refs = src.match(/\bflip\b/g) || [];
+  assert.equal(refs.length, 2, "flip appears only in its definition and the #jd-go click listener");
+  assert.match(src, /getElementById\('jd-go'\)\.addEventListener\('click', flip\)/);
+});

@@ -7,7 +7,8 @@
 // authority-table trigger and the governance_audit row are the server's. What
 // these cases prove is the client half: the pill only for Jason's login, the
 // stored state shown, exactly one RPC and no other write, the refusal shown as
-// the database wrote it, and the stored state re-read after a flip.
+// the database wrote it, the stored state re-read after a flip, and a dialog
+// that opens on "Keep as is" so a stray Enter never flips (QA cbf6eea9).
 const { test, expect } = require('@playwright/test');
 const { installWriteStubs, requestsFor, BASE } = require('./writestub');
 
@@ -182,6 +183,55 @@ for (const file of ['jarvis-dashboard.html', 'jarvis-pwa.html', 'index.html']) {
       await expect(dlg(page)).toBeHidden();
       expect(reads(backend).length).toBeGreaterThan(before);
       expect(switches(backend)).toHaveLength(0);
+      expect(errors).toEqual([]);
+    });
+
+    // QA cbf6eea9 on PR #29: the dialog defaults to the safe choice, and a stray
+    // Enter never switches delegation.
+    test('TC-SB874-UI-8 open + Enter → 0 RPC calls (Keep as is has focus, the switch stays)', async ({ page }) => {
+      const { backend, errors } = await open(page, file, true, false);
+      await pill(page).click();
+      await expect(dlg(page)).toBeVisible();
+      await expect(page.locator('#jd-keep')).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(dlg(page)).toBeHidden();
+      await page.waitForTimeout(300);   // give a wrongly sent call time to show up
+      expect(switches(backend)).toHaveLength(0);
+      expect(backend.state.delegation).toBe(false);
+      await expect(pill(page)).toHaveAttribute('data-state', 'off');
+      expect(writes(backend)).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
+    test('TC-SB874-UI-9 open, type a note + Enter → 0 RPC calls (the dialog stays open)', async ({ page }) => {
+      const { backend, errors } = await open(page, file, true, false);
+      await pill(page).click();
+      await expect(dlg(page)).toBeVisible();
+      await expect(page.locator('#jd-note')).not.toHaveAttribute('enterkeyhint', /.*/);
+      await page.click('#jd-note');
+      await page.keyboard.type('release and H17 green');
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(300);
+      await expect(dlg(page)).toBeVisible();
+      await expect(page.locator('#jd-note')).toHaveValue('release and H17 green');
+      expect(switches(backend)).toHaveLength(0);
+      expect(backend.state.delegation).toBe(false);
+      await expect(pill(page)).toHaveAttribute('data-state', 'off');
+      expect(writes(backend)).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
+    test('TC-SB874-UI-10 Enter while Switch itself has focus is an explicit choice: one RPC call', async ({ page }) => {
+      const { backend, errors } = await open(page, file, true, false);
+      await pill(page).click();
+      await page.fill('#jd-note', 'keyboard path');
+      await page.focus('#jd-go');
+      await page.keyboard.press('Enter');
+      await expect(pill(page)).toHaveAttribute('data-state', 'on');
+      expect(switches(backend)).toHaveLength(1);
+      expect(switches(backend)[0].body).toEqual({ p_enabled: true, p_note: 'keyboard path' });
+      expect(writes(backend)).toEqual([]);
+      expect(otherRpcs(backend)).toEqual([]);
       expect(errors).toEqual([]);
     });
   });

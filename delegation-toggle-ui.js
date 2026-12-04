@@ -112,16 +112,20 @@
       '<div id="jd-dlg" role="dialog" aria-modal="true" aria-labelledby="jd-h" data-sb874="delegation-dialog">' +
       '<h3 id="jd-h"></h3><div class="jd-sub" id="jd-sub"></div>' +
       '<label for="jd-note">Note for the audit record (optional)</label>' +
-      '<input id="jd-note" maxlength="400" autocomplete="off" enterkeyhint="send">' +
+      '<input id="jd-note" maxlength="400" autocomplete="off">' +
       '<div class="jd-err" id="jd-err" role="alert"></div>' +
       '<div class="jd-actions"><button type="button" class="jd-keep" id="jd-keep">Keep as is</button>' +
       '<button type="button" class="jd-go" id="jd-go"></button></div></div>';
     document.body.appendChild(bg);
     bg.addEventListener('click', function (e) { if (e.target === bg) close(); });
     document.getElementById('jd-keep').addEventListener('click', close);
+    // QA cbf6eea9 on PR #29: the only way to flip is an explicit click or tap on
+    // Switch, or Enter / Space while Switch itself has focus (the button's own
+    // activation, which arrives here as a click). Enter in the note field does
+    // nothing, so a stray Enter can never switch delegation.
     document.getElementById('jd-go').addEventListener('click', flip);
     document.getElementById('jd-note').addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') { e.preventDefault(); flip(); }
+      if (e.key === 'Enter') e.preventDefault();
     });
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' && bg.classList.contains('open') && !busy) close();
@@ -187,7 +191,8 @@
     err.textContent = ''; err.classList.remove('open');
     document.getElementById('jd-note').value = '';
     document.getElementById('jd-dlg-bg').classList.add('open');
-    document.getElementById('jd-note').focus();
+    // The safe choice has focus: Enter or Space straight after opening keeps the switch as it is.
+    document.getElementById('jd-keep').focus();
   }
   function close() {
     document.getElementById('jd-dlg-bg').classList.remove('open');
