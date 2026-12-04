@@ -274,3 +274,13 @@
   s.src = 'uat-signoff-ui.js';
   (document.head || document.documentElement).appendChild(s);
 })();
+
+/* SB-874: the three boards load the JARVIS L3 delegation switch (a header pill
+   shown to Jason's login only, rpc/phb_set_jarvis_delegation) the same way, so
+   their HTML is unchanged. delegation-toggle-ui.js wires itself to the header. */
+(function () {
+  if (document.querySelector('script[src$="delegation-toggle-ui.js"]')) return;
+  var s = document.createElement('script');
+  s.src = 'delegation-toggle-ui.js';
+  (document.head || document.documentElement).appendChild(s);
+})();
