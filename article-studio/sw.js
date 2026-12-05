@@ -5,8 +5,10 @@
 // SB-632 port of ae45367 onto main: v6, above both main's v3 and the branch's v5.
 // SB-638: v7, guarded article writes (no lost updates).
 // SB-639: v8, row ids out of inline handlers (data-act dispatch), https-only image URLs.
-const CACHE = 'article-studio-v8';
-const SHELL = ['./', './index.html', './config.js', './manifest.webmanifest', './icon.svg'];
+// SB-640: v9, the vendored supabase-js (pinned 2.112.3) joins the shell, so an offline cold start after one
+// online visit has the library and reaches the sign-in or board screen instead of a blank page.
+const CACHE = 'article-studio-v9';
+const SHELL = ['./', './index.html', './config.js', './manifest.webmanifest', './icon.svg', './vendor/supabase-js-2.112.3.umd.js'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

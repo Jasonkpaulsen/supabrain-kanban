@@ -12,7 +12,11 @@
 <link rel="apple-touch-icon" href="./icon.svg">
 <link rel="icon" href="./icon.svg">
 <script src="./config.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<!-- SB-640: supabase-js is vendored and pinned to 2.112.3, the exact version package-lock.json pins for the e2e
+     tests (the UMD bundle from the npm tarball, byte for byte), so CI runs what ships. It is same-origin and in the
+     service-worker shell, so an offline cold start has the library. To upgrade: copy the new dist/umd/supabase.js
+     here under its version, update this src, its integrity, sw.js SHELL and the lockfile together. -->
+<script src="./vendor/supabase-js-2.112.3.umd.js" integrity="sha384-qafw21c/iciq0VXsi9FzkfoQv5I/V0iqE4lSNcKXPnW9/UTJLnv5CcN4FHxVLnKg"></script>
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600;700&family=Inter:wght@300;400;500;600&display=swap');
   :root{
@@ -28,7 +32,7 @@
   a{color:var(--gold);text-decoration:none}
   button{font-family:var(--sans);cursor:pointer;border:none;border-radius:8px;padding:11px 14px;font-size:14px;transition:.15s}
   button:active{transform:scale(.97)}
-  button:disabled{opacity:.4}
+  button:disabled,[aria-disabled="true"]{opacity:.4}
   .btn-gold{background:var(--gold);color:#1a1206;font-weight:600}
   .btn-ghost{background:var(--panel2);color:var(--ink);border:1px solid var(--line)}
   .btn-danger{background:#2a1818;color:var(--red);border:1px solid #4a2a2a}
@@ -156,7 +160,7 @@
 </div>
 
 <div id="app" style="display:none">
-  <div id="offline" class="offline" style="display:none">Offline — showing last loaded data</div>
+  <div id="offline" class="offline" style="display:none" role="status">Offline — connect to load articles</div>
   <header class="top">
     <div><h1>Article Studio</h1><div class="sub">LinkedIn Content Engine</div></div>
     <div style="display:flex;gap:8px">
@@ -219,7 +223,7 @@
   </div>
   <div class="sactions">
     <button class="btn-ghost" onclick="closeNewSheet()">Cancel</button>
-    <button class="btn-gold" onclick="createArticle()">Create Draft</button>
+    <button class="btn-gold" id="createBtn" data-write onclick="createArticle()">Create Draft</button>
   </div>
 </div>
 
@@ -245,6 +249,8 @@ const SLOTS=[
 let ARTICLES=[],FILTER='all',VIEW='board',CURRENT=null,USER=null;
 
 async function doLogin(){
+  // SB-640: signing in needs the network; say so instead of a raw "Failed to fetch".
+  if(isOffline()){applyOffline();return;}
   const email=document.getElementById('email').value.trim();
   const password=document.getElementById('password').value;
   const {data,error}=await sb.auth.signInWithPassword({email,password});
@@ -253,14 +259,41 @@ async function doLogin(){
 }
 async function checkSession(){const {data}=await sb.auth.getSession();if(data.session){USER=data.session.user;showApp();}}
 function showApp(){document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';load();}
-window.addEventListener('online',()=>{document.getElementById('offline').style.display='none';load();});
-window.addEventListener('offline',()=>{document.getElementById('offline').style.display='block';});
+/* SB-640: offline is read only. While navigator.onLine is false every write control is disabled (native disabled
+   attribute, title="Offline"; the existing button:disabled style), the click dispatcher refuses write actions with a
+   toast, and the banner says what is available. The online event re-enables only what offline disabled (a button
+   disabled for its own reason, such as a set already requested, stays disabled) and reloads without a page reload.
+   Reads (open an article, tabs, Read/Edit, calendar, library browse) stay enabled. */
+const WRITE_ACTS=new Set(['saveBody','restore','destroy','approveForWriting','sendRevision','trash','backToDraft','markPublished','acceptImage','saveImage','rejectImage','requestNewImages','useLibraryImage','deleteImage','customSchedule','confirmScheduleAt']);
+let LOADED=false;
+const isOffline=()=>navigator.onLine===false;
+const isWriteEl=el=>el.hasAttribute('data-write')||(el.dataset&&WRITE_ACTS.has(el.dataset.act));
+function offlineRefuse(){if(!isOffline())return false;toast('Offline — changes are disabled');return true;}
+function applyOffline(){
+  const off=isOffline();const b=document.getElementById('offline');
+  // Text is set only when it changes: the MutationObserver below would otherwise see its own write and loop.
+  if(b){const t=LOADED?'Offline — read only, changes are disabled':'Offline — connect to load articles';if(b.textContent!==t)b.textContent=t;b.style.display=off?'block':'none';}
+  const le=document.getElementById('loginErr');
+  if(le){if(off&&!le.dataset.offline){le.textContent='Offline — connect to sign in';le.dataset.offline='1';}else if(!off&&le.dataset.offline){le.textContent='';delete le.dataset.offline;}}
+  document.querySelectorAll('[data-write],[data-act]').forEach(el=>{
+    if(!isWriteEl(el))return;
+    if(off){if(el.dataset.offline)return;if('disabled' in el){if(el.disabled)return;el.disabled=true;}else el.setAttribute('aria-disabled','true');el.dataset.offline='1';el.dataset.offTitle=el.getAttribute('title')||'';el.setAttribute('title','Offline');}
+    else if(el.dataset.offline){if('disabled' in el)el.disabled=false;else el.removeAttribute('aria-disabled');const t=el.dataset.offTitle;if(t)el.setAttribute('title',t);else el.removeAttribute('title');delete el.dataset.offline;delete el.dataset.offTitle;}
+  });
+}
+// Controls are re-rendered with innerHTML; new ones are disabled as they appear while offline.
+new MutationObserver(()=>{if(isOffline())applyOffline();}).observe(document.body,{childList:true,subtree:true});
+window.addEventListener('online',()=>{applyOffline();if(USER)load();});
+window.addEventListener('offline',applyOffline);
+applyOffline();
 checkSession();
 
 async function load(){
+  // SB-640: no request while offline; the banner says what is (not) loaded instead of a raw fetch error.
+  if(isOffline()){applyOffline();return;}
   const {data,error}=await sb.from('articles').select('*').order('updated_at',{ascending:false});
   if(error){toast(error.message);return;}
-  ARTICLES=data||[];renderStats();renderRecs();renderTabs();renderList();
+  ARTICLES=data||[];LOADED=true;applyOffline();renderStats();renderRecs();renderTabs();renderList();
   if(VIEW==='cal')renderAgenda();if(VIEW==='lib')renderLibrary();if(VIEW==='purged')renderPurged();
 }
 async function patch(id,f){const {error}=await sb.from('articles').update(f).eq('id',id);if(error){toast('Save failed: '+error.message);return false;}return true;}
@@ -307,7 +340,7 @@ async function renderList(){
   let list=FILTER==='all'?ARTICLES.filter(a=>a.status!=='trashed'):ARTICLES.filter(a=>a.status===FILTER);
   const el=document.getElementById('list');
   if(!list.length){el.innerHTML='<div class="empty">Nothing here yet.</div>';return;}
-  let bar=(FILTER==='trashed')?`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><span class="muted" style="font-size:11px">Auto-purges after 30 days.</span><button class="btn-danger" style="padding:8px 12px" onclick="emptyTrash()">Empty Trash (${list.length})</button></div>`:'';
+  let bar=(FILTER==='trashed')?`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><span class="muted" style="font-size:11px">Auto-purges after 30 days.</span><button class="btn-danger" id="emptyTrashBtn" data-write style="padding:8px 12px" onclick="emptyTrash()">Empty Trash (${list.length})</button></div>`:'';
   el.innerHTML=bar+list.map(a=>`<div class="card" ${act('openSheet',a.id)}>
      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px"><span class="pillar">${esc(a.pillar||'—')}</span><span class="chip s-${a.status}">${LABELS[a.status]}</span></div>
      <h3>${esc(a.title)}</h3><div class="hook">${esc(a.hook||'')}</div>
@@ -364,7 +397,7 @@ async function restore(id){const a=ARTICLES.find(x=>x.id===id);if(await guardedP
 // would strand them (article_id is ON DELETE SET NULL and the library shows only saved images).
 async function destroy(id){if(!confirm('Permanently delete this article?'))return;const {data:imgs,error:ie}=await sb.from('image_assets').select('id,storage_path,storage_bucket').eq('article_id',id).not('status','in','(saved,library)');if(ie){toast(ie.message);return;}const {kept,done,err}=await removeImages(imgs);if(err){toast('Images not removed: '+err);return;}const imgLog=imageLog(done,'manual_delete');if(kept.length){const lg=await logPurge(imgLog);toast(`${kept.length} file(s) not removed — article kept in Trash`+(lg?'':' (purge log not written)'));loadArticleImages(id);return;}const {error}=await sb.from('articles').delete().eq('id',id);if(error){await logPurge(imgLog);toast(error.message);return;}const lg=await logPurge([...imgLog,{entity_type:'article',entity_id:id,title:CURRENT&&CURRENT.title,reason:'manual_delete'}]);toast(lg?'Deleted':'Deleted — purge log not written');closeSheet();load();}
 async function markPublished(id){const url=prompt('LinkedIn post URL (optional):','');const a=ARTICLES.find(x=>x.id===id);if(await guardedPatch(id,{status:'published',published_url:url||null,feedback_history:pushHist(a,'published',url||'')})){toast('Published');closeSheet();load();}}
-async function emptyTrash(){const {data:arts}=await sb.from('articles').select('id,title').eq('status','trashed');const ids=(arts||[]).map(a=>a.id);if(!ids.length){toast('Trash already empty');return;}if(!confirm(`Permanently delete ${ids.length} article(s)?`))return;const {data:imgs,error:ie}=await sb.from('image_assets').select('id,storage_path,storage_bucket,article_id').in('article_id',ids).not('status','in','(saved,library)');if(ie){toast(ie.message);return;}const {kept,done,err}=await removeImages(imgs);if(err){toast('Images not removed: '+err);return;}const held=new Set(kept.map(i=>i.article_id));const go=(arts||[]).filter(a=>!held.has(a.id));let rows=imageLog(done,'manual_empty_trash');if(go.length){const {error}=await sb.from('articles').delete().in('id',go.map(a=>a.id));if(error){await logPurge(rows);toast(error.message);return;}rows=rows.concat(go.map(a=>({entity_type:'article',entity_id:a.id,title:a.title,reason:'manual_empty_trash'})));}const lg=await logPurge(rows);toast((held.size?`Purged ${go.length}, kept ${held.size} — ${kept.length} file(s) not removed`:`Purged ${go.length}`)+(lg?'':' — purge log not written'));load();}
+async function emptyTrash(){if(offlineRefuse())return;const {data:arts}=await sb.from('articles').select('id,title').eq('status','trashed');const ids=(arts||[]).map(a=>a.id);if(!ids.length){toast('Trash already empty');return;}if(!confirm(`Permanently delete ${ids.length} article(s)?`))return;const {data:imgs,error:ie}=await sb.from('image_assets').select('id,storage_path,storage_bucket,article_id').in('article_id',ids).not('status','in','(saved,library)');if(ie){toast(ie.message);return;}const {kept,done,err}=await removeImages(imgs);if(err){toast('Images not removed: '+err);return;}const held=new Set(kept.map(i=>i.article_id));const go=(arts||[]).filter(a=>!held.has(a.id));let rows=imageLog(done,'manual_empty_trash');if(go.length){const {error}=await sb.from('articles').delete().in('id',go.map(a=>a.id));if(error){await logPurge(rows);toast(error.message);return;}rows=rows.concat(go.map(a=>({entity_type:'article',entity_id:a.id,title:a.title,reason:'manual_empty_trash'})));}const lg=await logPurge(rows);toast((held.size?`Purged ${go.length}, kept ${held.size} — ${kept.length} file(s) not removed`:`Purged ${go.length}`)+(lg?'':' — purge log not written'));load();}
 
 /* images — LCE-021: mobile image curation */
 // Library images carry status 'saved' (kept from a candidate set) or 'library' (the column default).
@@ -514,7 +547,7 @@ async function logPurge(rows){if(!rows||!rows.length)return true;const {error}=a
 let SCHED=[];
 const ACT_NAMES=new Set(['openSheet','saveBody','restore','destroy','approveForWriting','sendRevision','trash','backToDraft','openSchedule','markPublished','acceptImage','saveImage','rejectImage','requestNewImages','openLibraryPicker','useLibraryImage','deleteImage','customSchedule','confirmScheduleAt']);
 function act(fn){const args=[].slice.call(arguments,1);return 'data-act="'+fn+'"'+args.map((v,i)=>' data-'+'ab'[i]+'="'+esc(v)+'"').join('');}
-document.addEventListener('click',e=>{const el=e.target.closest&&e.target.closest('[data-act]');if(!el||el.disabled)return;const n=el.dataset.act;if(!ACT_NAMES.has(n)||typeof window[n]!=='function')return;const a=[];if('a' in el.dataset)a.push(el.dataset.a);if('b' in el.dataset)a.push(el.dataset.b);window[n].apply(null,a);});
+document.addEventListener('click',e=>{const el=e.target.closest&&e.target.closest('[data-act]');if(!el||el.disabled)return;const n=el.dataset.act;if(!ACT_NAMES.has(n)||typeof window[n]!=='function')return;if(WRITE_ACTS.has(n)&&offlineRefuse())return;const a=[];if('a' in el.dataset)a.push(el.dataset.a);if('b' in el.dataset)a.push(el.dataset.b);window[n].apply(null,a);});
 function esc(s){return (s==null?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function mdRender(src){if(!src||!src.trim())return '<p class="muted">No body text yet. Switch to Edit to add it.</p>';const lines=esc(src).split(/\r?\n/);let html='',inList=false;const inline=s=>s.replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g,'<a href="$2" target="_blank">$1</a>').replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>').replace(/(^|[^*])\*([^*]+)\*/g,'$1<em>$2</em>');const cl=()=>{if(inList){html+='</ul>';inList=false;}};for(let ln of lines){if(/^\s*[-*]\s+/.test(ln)){if(!inList){html+='<ul>';inList=true;}html+='<li>'+inline(ln.replace(/^\s*[-*]\s+/,''))+'</li>';continue;}cl();if(/^###\s+/.test(ln))html+='<h3>'+inline(ln.replace(/^###\s+/,''))+'</h3>';else if(/^##\s+/.test(ln))html+='<h2>'+inline(ln.replace(/^##\s+/,''))+'</h2>';else if(/^#\s+/.test(ln))html+='<h1>'+inline(ln.replace(/^#\s+/,''))+'</h1>';else if(/^\s*---\s*$/.test(ln))html+='<hr>';else if(ln.trim()==='')html+='';else html+='<p>'+inline(ln)+'</p>';}cl();return html;}
 function fmt(iso){if(!iso)return'';const d=new Date(iso);return d.toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})+' · '+d.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});}
@@ -533,6 +566,7 @@ function openNewArticle(){
 }
 function closeNewSheet(){document.getElementById('newSheet').classList.remove('open');}
 async function createArticle(){
+  if(offlineRefuse())return;
   const title=document.getElementById('newTitle').value.trim();
   if(!title){toast('Title is required');return;}
   const pillar=document.getElementById('newPillar').value;
