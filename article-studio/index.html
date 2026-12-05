@@ -250,12 +250,12 @@ let ARTICLES=[],FILTER='all',VIEW='board',CURRENT=null,USER=null;
 
 async function doLogin(){
   // SB-640: signing in needs the network; say so instead of a raw "Failed to fetch".
-  if(isOffline()){applyOffline();return;}
+  if(navigator.onLine===false){applyOffline();return;}
   const email=document.getElementById('email').value.trim();
   const password=document.getElementById('password').value;
   const {data,error}=await sb.auth.signInWithPassword({email,password});
-  if(error){if(isOffline()){applyOffline();return;}document.getElementById('loginErr').textContent=error.message;return;}
-  USER=data.user;showApp();
+  if(error){if(noteNet(error)||isOffline()){applyOffline();return;}document.getElementById('loginErr').textContent=error.message;return;}
+  NET_DOWN=false;applyOffline();USER=data.user;showApp();
 }
 async function checkSession(){const {data}=await sb.auth.getSession();if(data.session){USER=data.session.user;showApp();}}
 function showApp(){document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';load();}
@@ -265,8 +265,12 @@ function showApp(){document.getElementById('login').style.display='none';documen
    disabled for its own reason, such as a set already requested, stays disabled) and reloads without a page reload.
    Reads (open an article, tabs, Read/Edit, calendar, library browse) stay enabled. */
 const WRITE_ACTS=new Set(['saveBody','restore','destroy','approveForWriting','sendRevision','trash','backToDraft','markPublished','acceptImage','saveImage','rejectImage','requestNewImages','useLibraryImage','deleteImage','customSchedule','confirmScheduleAt']);
-let LOADED=false;
-const isOffline=()=>navigator.onLine===false;
+let LOADED=false,NET_DOWN=false;
+// Offline is navigator.onLine === false, or a request that just failed at the network (the browser can report online
+// on a dead connection); NET_DOWN clears on the next successful request or the online event.
+const isOffline=()=>navigator.onLine===false||NET_DOWN;
+const netErr=e=>!!e&&(e.name==='AuthRetryableFetchError'||/Failed to fetch|NetworkError|Load failed/i.test(String(e.message||'')));
+function noteNet(e){if(!netErr(e))return false;NET_DOWN=true;applyOffline();return true;}
 const isWriteEl=el=>el.hasAttribute('data-write')||(el.dataset&&WRITE_ACTS.has(el.dataset.act));
 function offlineRefuse(){if(!isOffline())return false;toast('Offline — changes are disabled');return true;}
 function applyOffline(){
@@ -283,14 +287,14 @@ function applyOffline(){
 }
 // Controls are re-rendered with innerHTML; new ones are disabled as they appear while offline.
 new MutationObserver(()=>{if(isOffline())applyOffline();}).observe(document.body,{childList:true,subtree:true});
-window.addEventListener('online',()=>{applyOffline();if(USER)load();});
+window.addEventListener('online',()=>{NET_DOWN=false;applyOffline();if(USER)load();});
 window.addEventListener('offline',applyOffline);
 applyOffline();
 checkSession();
 
 async function load(){
   // SB-640: no request while offline; the banner says what is (not) loaded instead of a raw fetch error.
-  if(isOffline()){applyOffline();return;}
+  if(navigator.onLine===false){applyOffline();return;}
   // SB-642: the list loads only the columns the list, stats, filters, calendar and scheduling use; body_md and
   // feedback_history are fetched by id when the sheet opens (full()). Which articles have text comes from a second
   // query that returns ids only. A row's detail survives a reload while its updated_at is unchanged.
@@ -299,9 +303,9 @@ async function load(){
     sb.from('articles').select('id').filter('body_md','match','\\S')]);
   const error=lr.error||br.error;
   // SB-640: a load that failed because the network went away shows the offline banner, not a raw fetch error.
-  if(error){if(isOffline()){applyOffline();return;}toast(error.message);return;}
+  if(error){if(noteNet(error)||isOffline()){applyOffline();return;}toast(error.message);return;}
   const withBody=new Set((br.data||[]).map(r=>r.id));const prev=new Map(ARTICLES.map(a=>[a.id,a]));
-  ARTICLES=(lr.data||[]).map(a=>{const r={...a,has_body:withBody.has(a.id),_full:false};const p=prev.get(a.id);if(p&&p._full&&p.updated_at===a.updated_at){DETAIL_KEYS.forEach(k=>{r[k]=p[k];});r._full=true;}return r;});LOADED=true;applyOffline();renderStats();renderRecs();renderTabs();renderList();
+  NET_DOWN=false;ARTICLES=(lr.data||[]).map(a=>{const r={...a,has_body:withBody.has(a.id),_full:false};const p=prev.get(a.id);if(p&&p._full&&p.updated_at===a.updated_at){DETAIL_KEYS.forEach(k=>{r[k]=p[k];});r._full=true;}return r;});LOADED=true;applyOffline();renderStats();renderRecs();renderTabs();renderList();
   if(VIEW==='cal')renderAgenda();if(VIEW==='lib')renderLibrary();if(VIEW==='purged')renderPurged();
 }
 const LIST_COLS='id,title,pillar,hook,status,engagement_score,word_count,revision_count,scheduled_for,publish_slot_label,approved_by,approved_at,updated_at';

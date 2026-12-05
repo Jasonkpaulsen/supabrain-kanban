@@ -86,7 +86,8 @@ test("AC3: every write action is offline-guarded; reads are not", () => {
   assert.match(HTML, /if\(WRITE_ACTS\.has\(n\)&&offlineRefuse\(\)\)return;/, "dispatcher refuses writes offline");
   assert.match(HTML, /async function emptyTrash\(\)\{if\(offlineRefuse\(\)\)return;/);
   assert.match(HTML, /async function createArticle\(\)\{\s*if\(offlineRefuse\(\)\)return;/);
-  assert.match(HTML, /window\.addEventListener\('online',\(\)=>\{applyOffline\(\);/, "online re-enables without a reload");
+  assert.match(HTML, /window\.addEventListener\('online',\(\)=>\{NET_DOWN=false;applyOffline\(\);/, "online re-enables without a reload");
+  assert.match(HTML, /const isOffline=\(\)=>navigator\.onLine===false\|\|NET_DOWN;/, "a network failure counts as offline");
   assert.match(HTML, /el\.setAttribute\('title','Offline'\)/, "disabled controls carry title=Offline");
   assert.equal(/location\.reload/.test(HTML), false, "no full page reload");
 });

@@ -153,6 +153,22 @@ test.describe('SB-640 Article Studio vendored supabase-js and offline @sb640', (
     await expect(page.locator('#reqBtn')).toContainText('Set requested');
   });
 
+  test('TC-SB640-4 the sign-in screen says offline while offline and clears when back', async ({ page, context }) => {
+    const { rec } = await install(page);
+    await page.goto('/article-studio/index.html');
+    await expect(page.locator('#login')).toBeVisible();
+    await rec.goOffline(context, true);
+    await expect(page.locator('#loginErr')).toHaveText('Offline — connect to sign in');
+    await page.click('text=Enter Studio');
+    await expect(page.locator('#loginErr')).toHaveText('Offline — connect to sign in');
+    await rec.goOffline(context, false);
+    await expect(page.locator('#loginErr')).toHaveText('');
+    await page.fill('#email', 'qa-fixture@supabrain.test');
+    await page.fill('#password', 'x');
+    await page.click('text=Enter Studio');
+    await expect(page.locator('#list .card').first()).toBeVisible();
+  });
+
   test.describe('offline cold start', () => {
     test.use({ serviceWorkers: 'allow' });
 
@@ -170,9 +186,11 @@ test.describe('SB-640 Article Studio vendored supabase-js and offline @sb640', (
       });
       expect(cached).toContain('/article-studio/vendor/supabase-js-2.112.3.umd.js');
 
-      // Cold start: close the app and open it in a new tab while offline. (A reload is not used: CI's Chromium,
-      // run 47573602551, reported navigator.onLine === true to the first script of a document the worker served
-      // on reload, and fired no offline event after; a new page gets the offline emulation before it navigates.)
+      // Cold start: close the app and open it in a new tab while offline. CI's Chromium (runs 47573602551 and
+      // 47574103695) reports navigator.onLine === true, with no offline event, in a document the service worker
+      // serves under emulated offline, so this test does not rely on navigator.onLine: the requests fail as they
+      // would offline, and the app treats a network failure as offline (NET_DOWN). The navigator.onLine path is
+      // covered without a service worker by TC-SB640-3/4 and the sign-in test below.
       await rec.goOffline(context, true);
       await page.close();
       const cold = async () => {
@@ -182,7 +200,6 @@ test.describe('SB-640 Article Studio vendored supabase-js and offline @sb640', (
         return p;
       };
       const app = await cold();
-      expect(await app.evaluate(() => navigator.onLine)).toBe(false);
       expect(await app.evaluate(() => typeof window.supabase)).toBe('object');
       // The stored session opens the app; nothing is loaded, and the banner says so.
       await expect(app.locator('#app')).toBeVisible();
@@ -197,15 +214,18 @@ test.describe('SB-640 Article Studio vendored supabase-js and offline @sb640', (
       await app.close();
       const login = await cold();
       await expect(login.locator('#login')).toBeVisible();
-      await expect(login.locator('#loginErr')).toHaveText('Offline — connect to sign in');
-      // Tapping Enter Studio offline says the same, never a raw fetch error.
+      // Tapping Enter Studio offline says why it cannot sign in, never a raw fetch error.
       await login.fill('#email', 'qa-fixture@supabrain.test');
       await login.fill('#password', 'x');
       await login.click('text=Enter Studio');
       await expect(login.locator('#loginErr')).toHaveText('Offline — connect to sign in');
       expect(errors.filter((e) => /supabase is not defined|createClient/.test(e))).toEqual([]);
 
+      // Back online, the same tab signs in and loads without a reload.
       await rec.goOffline(context, false);
+      await login.click('text=Enter Studio');
+      await expect(login.locator('#list .card').first()).toBeVisible();
+      await expect(login.locator('#offline')).toBeHidden();
       await expect(login.locator('#loginErr')).toHaveText('');
     });
   });
