@@ -298,7 +298,8 @@ async function load(){
     sb.from('articles').select(LIST_COLS).order('updated_at',{ascending:false}),
     sb.from('articles').select('id').filter('body_md','match','\\S')]);
   const error=lr.error||br.error;
-  if(error){toast(error.message);return;}
+  // SB-640: a load that failed because the network went away shows the offline banner, not a raw fetch error.
+  if(error){if(isOffline()){applyOffline();return;}toast(error.message);return;}
   const withBody=new Set((br.data||[]).map(r=>r.id));const prev=new Map(ARTICLES.map(a=>[a.id,a]));
   ARTICLES=(lr.data||[]).map(a=>{const r={...a,has_body:withBody.has(a.id),_full:false};const p=prev.get(a.id);if(p&&p._full&&p.updated_at===a.updated_at){DETAIL_KEYS.forEach(k=>{r[k]=p[k];});r._full=true;}return r;});LOADED=true;applyOffline();renderStats();renderRecs();renderTabs();renderList();
   if(VIEW==='cal')renderAgenda();if(VIEW==='lib')renderLibrary();if(VIEW==='purged')renderPurged();

@@ -30,20 +30,31 @@ function seed() {
   };
 }
 
-// target: page or context. Returns the recorded REST writes and CDN hits.
+// target: page or context. Returns the recorded REST writes and CDN hits, and goOffline(context, bool).
+//
+// Offline is modelled in the stub as well as in the browser. A route's fulfil() answers before Chromium's
+// network emulation, so context.setOffline(true) alone does not stop a routed /rest/v1 call from getting a 200.
+// CI's Chromium (run 47572923314) also reported navigator.onLine === true to the first script of a page that
+// the service worker served after an offline reload; the page then loaded articles from the stub while
+// "offline", which a real offline network would have refused. While offline, these routes now fail the request
+// the way the network would (net::ERR_INTERNET_DISCONNECTED).
 async function install(target) {
   const db = seed();
-  const rec = { writes: [], cdn: [] };
+  const rec = { writes: [], cdn: [], offline: false, refused: [] };
+  const down = (r) => { rec.refused.push(r.request().url()); return r.abort('internetdisconnected'); };
+  rec.goOffline = async (context, off) => { rec.offline = off; await context.setOffline(off); };
   const json = (r, body, status = 200) => r.fulfill({ status, headers: CORS, contentType: 'application/json', body: JSON.stringify(body) });
   await target.route('**/cdn.jsdelivr.net/**', (r) => { rec.cdn.push(r.request().url()); return r.abort('blockedbyclient'); });
   await target.route('https://example.test/**', (r) => r.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64') }));
   await target.route('**/fonts.googleapis.com/**', (r) => r.fulfill({ status: 200, contentType: 'text/css', body: '' }));
   await target.route('**/auth/v1/**', (r) => {
+    if (rec.offline) return down(r);
     if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: CORS });
     const u = r.request().url();
     return json(r, u.includes('/token') ? SESSION : u.includes('/user') ? SESSION.user : {});
   });
   await target.route('**/rest/v1/**', (r) => {
+    if (rec.offline) return down(r);
     const req = r.request();
     if (req.method() === 'OPTIONS') return r.fulfill({ status: 204, headers: CORS });
     const u = new URL(req.url());
@@ -91,7 +102,7 @@ test.describe('SB-640 Article Studio vendored supabase-js and offline @sb640', (
     await expect(page.locator('#sheet.open')).toBeVisible();
     await expect(page.locator('#imgZone .gallery .imgcard')).toHaveCount(1);
 
-    await context.setOffline(true);
+    await rec.goOffline(context, true);
     await expect(page.locator('#offline')).toBeVisible();
     await expect(page.locator('#offline')).toHaveText('Offline — read only, changes are disabled');
     const sheetWrites = page.locator('#sheet [data-act="approveForWriting"], #sheet [data-act="sendRevision"], #sheet [data-act="trash"], #sheet [data-act="saveBody"], #sheet [data-act="acceptImage"], #sheet [data-act="saveImage"], #sheet [data-act="rejectImage"], #sheet [data-act="requestNewImages"]');
@@ -118,7 +129,7 @@ test.describe('SB-640 Article Studio vendored supabase-js and offline @sb640', (
     await expect(page.locator('#n-lib')).toBeEnabled();
     expect(rec.writes).toEqual([]);
 
-    await context.setOffline(false);
+    await rec.goOffline(context, false);
     await expect(page.locator('#offline')).toBeHidden();
     await expect(page.locator('#emptyTrashBtn')).toBeEnabled();
     expect(await page.evaluate(() => window.__sameDoc)).toBe(1);
@@ -129,14 +140,14 @@ test.describe('SB-640 Article Studio vendored supabase-js and offline @sb640', (
   });
 
   test('TC-SB640-3 a button disabled for its own reason stays disabled when the network returns', async ({ page, context }) => {
-    const { db } = await install(page);
+    const { db, rec } = await install(page);
     db.image_requests.push({ id: 'r1', article_id: A1, status: 'pending', created_at: now });
     await signIn(page);
     await page.locator('#list .card', { hasText: 'Draft With Text' }).tap();
     await expect(page.locator('#reqBtn')).toBeDisabled();
-    await context.setOffline(true);
+    await rec.goOffline(context, true);
     await expect(page.locator('#offline')).toBeVisible();
-    await context.setOffline(false);
+    await rec.goOffline(context, false);
     await expect(page.locator('#offline')).toBeHidden();
     await expect(page.locator('#reqBtn')).toBeDisabled();
     await expect(page.locator('#reqBtn')).toContainText('Set requested');
@@ -159,13 +170,14 @@ test.describe('SB-640 Article Studio vendored supabase-js and offline @sb640', (
       });
       expect(cached).toContain('/article-studio/vendor/supabase-js-2.112.3.umd.js');
 
-      await context.setOffline(true);
+      await rec.goOffline(context, true);
       await page.reload();
       expect(await page.evaluate(() => typeof window.supabase)).toBe('object');
       // The stored session opens the app; nothing is loaded, and the banner says so.
       await expect(page.locator('#app')).toBeVisible();
       await expect(page.locator('#offline')).toHaveText('Offline — connect to load articles');
       await expect(page.locator('#list .card')).toHaveCount(0);
+      expect(await page.evaluate(() => LOADED)).toBe(false);
       expect(errors.filter((e) => /supabase is not defined|createClient/.test(e))).toEqual([]);
       expect(rec.cdn).toEqual([]);
 
@@ -175,7 +187,7 @@ test.describe('SB-640 Article Studio vendored supabase-js and offline @sb640', (
       await expect(page.locator('#login')).toBeVisible();
       await expect(page.locator('#loginErr')).toHaveText('Offline — connect to sign in');
 
-      await context.setOffline(false);
+      await rec.goOffline(context, false);
       await expect(page.locator('#loginErr')).toHaveText('');
     });
   });
