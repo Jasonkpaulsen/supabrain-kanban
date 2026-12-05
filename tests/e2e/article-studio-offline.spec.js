@@ -170,25 +170,43 @@ test.describe('SB-640 Article Studio vendored supabase-js and offline @sb640', (
       });
       expect(cached).toContain('/article-studio/vendor/supabase-js-2.112.3.umd.js');
 
+      // Cold start: close the app and open it in a new tab while offline. (A reload is not used: CI's Chromium,
+      // run 47573602551, reported navigator.onLine === true to the first script of a document the worker served
+      // on reload, and fired no offline event after; a new page gets the offline emulation before it navigates.)
       await rec.goOffline(context, true);
-      await page.reload();
-      expect(await page.evaluate(() => typeof window.supabase)).toBe('object');
+      await page.close();
+      const cold = async () => {
+        const p = await context.newPage();
+        p.on('pageerror', (e) => errors.push(String(e)));
+        await p.goto('/article-studio/index.html');
+        return p;
+      };
+      const app = await cold();
+      expect(await app.evaluate(() => navigator.onLine)).toBe(false);
+      expect(await app.evaluate(() => typeof window.supabase)).toBe('object');
       // The stored session opens the app; nothing is loaded, and the banner says so.
-      await expect(page.locator('#app')).toBeVisible();
-      await expect(page.locator('#offline')).toHaveText('Offline — connect to load articles');
-      await expect(page.locator('#list .card')).toHaveCount(0);
-      expect(await page.evaluate(() => LOADED)).toBe(false);
-      expect(errors.filter((e) => /supabase is not defined|createClient/.test(e))).toEqual([]);
+      await expect(app.locator('#app')).toBeVisible();
+      await expect(app.locator('#offline')).toBeVisible();
+      await expect(app.locator('#offline')).toHaveText('Offline — connect to load articles');
+      await expect(app.locator('#list .card')).toHaveCount(0);
+      expect(await app.evaluate(() => LOADED)).toBe(false);
       expect(rec.cdn).toEqual([]);
 
       // Signed out: the cold start reaches the sign-in screen and says why it cannot sign in.
-      await page.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('sb-')) localStorage.removeItem(k); });
-      await page.reload();
-      await expect(page.locator('#login')).toBeVisible();
-      await expect(page.locator('#loginErr')).toHaveText('Offline — connect to sign in');
+      await app.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('sb-')) localStorage.removeItem(k); });
+      await app.close();
+      const login = await cold();
+      await expect(login.locator('#login')).toBeVisible();
+      await expect(login.locator('#loginErr')).toHaveText('Offline — connect to sign in');
+      // Tapping Enter Studio offline says the same, never a raw fetch error.
+      await login.fill('#email', 'qa-fixture@supabrain.test');
+      await login.fill('#password', 'x');
+      await login.click('text=Enter Studio');
+      await expect(login.locator('#loginErr')).toHaveText('Offline — connect to sign in');
+      expect(errors.filter((e) => /supabase is not defined|createClient/.test(e))).toEqual([]);
 
       await rec.goOffline(context, false);
-      await expect(page.locator('#loginErr')).toHaveText('');
+      await expect(login.locator('#loginErr')).toHaveText('');
     });
   });
 });

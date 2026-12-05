@@ -254,7 +254,7 @@ async function doLogin(){
   const email=document.getElementById('email').value.trim();
   const password=document.getElementById('password').value;
   const {data,error}=await sb.auth.signInWithPassword({email,password});
-  if(error){document.getElementById('loginErr').textContent=error.message;return;}
+  if(error){if(isOffline()){applyOffline();return;}document.getElementById('loginErr').textContent=error.message;return;}
   USER=data.user;showApp();
 }
 async function checkSession(){const {data}=await sb.auth.getSession();if(data.session){USER=data.session.user;showApp();}}
