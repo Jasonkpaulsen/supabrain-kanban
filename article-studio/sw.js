@@ -4,7 +4,8 @@
 // SB-633/SB-635: library-safe removals and purge logging.
 // SB-632 port of ae45367 onto main: v6, above both main's v3 and the branch's v5.
 // SB-638: v7, guarded article writes (no lost updates).
-const CACHE = 'article-studio-v7';
+// SB-639: v8, row ids out of inline handlers (data-act dispatch), https-only image URLs.
+const CACHE = 'article-studio-v8';
 const SHELL = ['./', './index.html', './config.js', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (e) => {

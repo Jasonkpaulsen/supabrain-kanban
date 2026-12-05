@@ -21,7 +21,9 @@
 //         v17, so v18; the shell keeps delegation-toggle-ui.js.
 // SB-886: authority-editor-ui.js joins the app shell (Jason-only level and category editor
 //         in the edit sheet, one PATCH of authority_level / action_category). v19 so installed apps take it.
-const CACHE_NAME = 'jarvis-pwa-v19';
+// SB-639: Article Studio handler and URL hardening (cache bump per web lane rule). Merged over
+//         SB-886's v19, so v20; the shell keeps authority-editor-ui.js and delegation-toggle-ui.js.
+const CACHE_NAME = 'jarvis-pwa-v20';
 const SUPABASE_HOST = 'hzqqvbvhnzmgqivfigej.supabase.co';
 
 // App shell files to precache
