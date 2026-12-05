@@ -284,3 +284,14 @@
   s.src = 'delegation-toggle-ui.js';
   (document.head || document.documentElement).appendChild(s);
 })();
+
+/* SB-886: the three boards load Jason's level and category editor (an Authority
+   section in the edit sheet, Jason's login only, one PATCH of authority_level /
+   action_category) the same way, so their HTML is unchanged.
+   authority-editor-ui.js wires itself to the edit sheet. */
+(function () {
+  if (document.querySelector('script[src$="authority-editor-ui.js"]')) return;
+  var s = document.createElement('script');
+  s.src = 'authority-editor-ui.js';
+  (document.head || document.documentElement).appendChild(s);
+})();
