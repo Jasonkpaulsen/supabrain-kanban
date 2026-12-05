@@ -17,7 +17,9 @@
 //         sign-in forms, reset-password.html landing page). v16 so installed apps take it.
 // SB-874: delegation-toggle-ui.js joins the app shell (JARVIS L3 delegation pill on the
 //         header, Jason's login only, rpc/phb_set_jarvis_delegation). v17 so installed apps take it.
-const CACHE_NAME = 'jarvis-pwa-v17';
+// SB-638: Article Studio guarded writes (cache bump per web lane rule). Merged over SB-874's
+//         v17, so v18; the shell keeps delegation-toggle-ui.js.
+const CACHE_NAME = 'jarvis-pwa-v18';
 const SUPABASE_HOST = 'hzqqvbvhnzmgqivfigej.supabase.co';
 
 // App shell files to precache
