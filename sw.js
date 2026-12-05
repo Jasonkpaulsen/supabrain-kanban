@@ -19,7 +19,8 @@
 //         header, Jason's login only, rpc/phb_set_jarvis_delegation). v17 so installed apps take it.
 // SB-638: Article Studio guarded writes (cache bump per web lane rule). Merged over SB-874's
 //         v17, so v18; the shell keeps delegation-toggle-ui.js.
-const CACHE_NAME = 'jarvis-pwa-v18';
+// SB-639: Article Studio handler and URL hardening (cache bump per web lane rule). v19.
+const CACHE_NAME = 'jarvis-pwa-v19';
 const SUPABASE_HOST = 'hzqqvbvhnzmgqivfigej.supabase.co';
 
 // App shell files to precache
