@@ -7,6 +7,7 @@
 // SB-639: v8, row ids out of inline handlers (data-act dispatch), https-only image URLs.
 // SB-640: v9, the vendored supabase-js (pinned 2.112.3) joins the shell, so an offline cold start after one
 // online visit has the library and reaches the sign-in or board screen instead of a blank page.
+// SB-642: shares the v9 bump (same PR): in-flight guards, stars() clamp, lean list load, library paged at 24.
 const CACHE = 'article-studio-v9';
 const SHELL = ['./', './index.html', './config.js', './manifest.webmanifest', './icon.svg', './vendor/supabase-js-2.112.3.umd.js'];
 

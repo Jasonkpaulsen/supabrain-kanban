@@ -291,16 +291,35 @@ checkSession();
 async function load(){
   // SB-640: no request while offline; the banner says what is (not) loaded instead of a raw fetch error.
   if(isOffline()){applyOffline();return;}
-  const {data,error}=await sb.from('articles').select('*').order('updated_at',{ascending:false});
+  // SB-642: the list loads only the columns the list, stats, filters, calendar and scheduling use; body_md and
+  // feedback_history are fetched by id when the sheet opens (full()). Which articles have text comes from a second
+  // query that returns ids only. A row's detail survives a reload while its updated_at is unchanged.
+  const [lr,br]=await Promise.all([
+    sb.from('articles').select(LIST_COLS).order('updated_at',{ascending:false}),
+    sb.from('articles').select('id').filter('body_md','match','\\S')]);
+  const error=lr.error||br.error;
   if(error){toast(error.message);return;}
-  ARTICLES=data||[];LOADED=true;applyOffline();renderStats();renderRecs();renderTabs();renderList();
+  const withBody=new Set((br.data||[]).map(r=>r.id));const prev=new Map(ARTICLES.map(a=>[a.id,a]));
+  ARTICLES=(lr.data||[]).map(a=>{const r={...a,has_body:withBody.has(a.id),_full:false};const p=prev.get(a.id);if(p&&p._full&&p.updated_at===a.updated_at){DETAIL_KEYS.forEach(k=>{r[k]=p[k];});r._full=true;}return r;});LOADED=true;applyOffline();renderStats();renderRecs();renderTabs();renderList();
   if(VIEW==='cal')renderAgenda();if(VIEW==='lib')renderLibrary();if(VIEW==='purged')renderPurged();
 }
+const LIST_COLS='id,title,pillar,hook,status,engagement_score,word_count,revision_count,scheduled_for,publish_slot_label,approved_by,approved_at,updated_at';
+const DETAIL_KEYS=['body_md','feedback_history','editorial_feedback','header_image_prompt'];
+const hasBody=a=>a._full?!!(a.body_md&&a.body_md.trim()):!!a.has_body;
+// SB-642: the article with its body and history, fetched by id on first use. Detail older than the list row is never
+// attached (a write would extend stale history while passing the SB-638 guard); detail newer than the list row is,
+// and the guard then fails and staleReload reloads. Returns null (with a toast) when it cannot be loaded.
+async function full(id,tries){const a=ARTICLES.find(x=>x.id===id);if(!a)return null;if(a._full)return a;
+  const {data,error}=await sb.from('articles').select('id,updated_at,'+DETAIL_KEYS.join(',')).eq('id',id).limit(1);
+  if(error||!data||!data.length){toast(error?'Article not loaded: '+error.message:'Article not found');return null;}
+  const d=data[0];const cur=ARTICLES.find(x=>x.id===id);if(!cur)return null;if(cur._full)return cur;
+  if(d.updated_at!==cur.updated_at&&Date.parse(d.updated_at)<Date.parse(cur.updated_at))return (tries||0)<1?full(id,1):null;
+  DETAIL_KEYS.forEach(k=>{cur[k]=d[k];});cur._full=true;return cur;}
 async function patch(id,f){const {error}=await sb.from('articles').update(f).eq('id',id);if(error){toast('Save failed: '+error.message);return false;}return true;}
 // SB-638: optimistic concurrency. trg_articles_touch bumps updated_at on every UPDATE, so a write filtered by the
 // updated_at loaded with the row lands only if nobody changed the row since; 0 rows -> warn, reload, reopen (no lost update).
 async function guardedPatch(id,f){const a=ARTICLES.find(x=>x.id===id);if(!a||!a.updated_at)return patch(id,f);const {data,error}=await sb.from('articles').update(f).eq('id',id).eq('updated_at',a.updated_at).select('id');if(error){toast('Save failed: '+error.message);return false;}if(!data||!data.length){await staleReload(id);return false;}return true;}
-async function staleReload(id){const val=k=>{const e=document.getElementById(k);return e?e.value:null;};const typedBody=val('body'),typedFb=val('fb');await load();if(ARTICLES.some(x=>x.id===id)){openSheet(id);const nb=document.getElementById('body');if(nb&&typedBody!==null&&typedBody!==nb.value){nb.value=typedBody;const be=document.getElementById('bodyEdit');if(be)be.style.display='block';}const nf=document.getElementById('fb');if(nf&&typedFb)nf.value=typedFb;}toast('This article changed elsewhere. Reloaded: check it and try again.');}
+async function staleReload(id){const val=k=>{const e=document.getElementById(k);return e?e.value:null;};const typedBody=val('body'),typedFb=val('fb');await load();if(ARTICLES.some(x=>x.id===id)){await openSheet(id);const nb=document.getElementById('body');if(nb&&typedBody!==null&&typedBody!==nb.value){nb.value=typedBody;const be=document.getElementById('bodyEdit');if(be)be.style.display='block';}const nf=document.getElementById('fb');if(nf&&typedFb)nf.value=typedFb;}toast('This article changed elsewhere. Reloaded: check it and try again.');}
 function countBy(s){return ARTICLES.filter(a=>a.status===s).length;}
 
 function renderStats(){
@@ -320,9 +339,9 @@ function renderRecs(){
   const ideas=ARTICLES.filter(a=>a.status==='draft').length;
   if(ideas)r.push(`<b>${ideas}</b> idea(s) waiting for your approval to write.`);
   if(ideas<5)r.push(`Only <b>${ideas}</b> idea(s) in pipeline — target is <b>5</b>. Sweep will replenish.`);
-  const awaitWrite=ARTICLES.filter(a=>a.status==='approved'&&(!a.body_md||!a.body_md.trim())).length;
+  const awaitWrite=ARTICLES.filter(a=>a.status==='approved'&&!hasBody(a)).length;
   if(awaitWrite)r.push(`<b>${awaitWrite}</b> approved idea(s) queued for Content Writer.`);
-  const reviewable=ARTICLES.filter(a=>a.status==='in_review'||(a.status==='approved'&&a.body_md&&a.body_md.trim())).length;
+  const reviewable=ARTICLES.filter(a=>a.status==='in_review'||(a.status==='approved'&&hasBody(a))).length;
   if(reviewable)r.push(`<b>${reviewable}</b> article(s) ready for editorial review.`);
   r.push(`Best windows: <b>Wed 4 PM</b>, then Tue/Thu. Avoid weekends.`);
   document.getElementById('recs').innerHTML=`<h2>Recommendations</h2><ul>${r.map(x=>`<li>${x}</li>`).join('')}</ul>`;
@@ -335,7 +354,10 @@ function renderTabs(){
   }).join('');
 }
 function setFilter(f){FILTER=f;renderTabs();renderList();}
-function stars(n){n=n||0;return '★'.repeat(n)+'<span class="muted">'+'★'.repeat(5-n)+'</span>';}
+// SB-642: engagement_score is agent-written and unconstrained in the page's eyes; coerce it to an integer 0..5
+// (null, undefined, NaN -> 0) so '★'.repeat never gets a negative or fractional count and one bad score cannot
+// blank the pipeline. Scores 1..5 render exactly as before.
+function stars(n){let v=Number(n);if(Number.isNaN(v))v=0;v=Math.min(5,Math.max(0,Math.round(v)));return '★'.repeat(v)+'<span class="muted">'+'★'.repeat(5-v)+'</span>';}
 async function renderList(){
   let list=FILTER==='all'?ARTICLES.filter(a=>a.status!=='trashed'):ARTICLES.filter(a=>a.status===FILTER);
   const el=document.getElementById('list');
@@ -349,8 +371,13 @@ async function renderList(){
 }
 
 /* sheet / detail */
-function openSheet(id){
-  const a=ARTICLES.find(x=>x.id===id);if(!a)return;CURRENT=a;
+let SHEET_SEQ=0;
+async function openSheet(id){
+  const seq=++SHEET_SEQ;let a=ARTICLES.find(x=>x.id===id);if(!a)return;
+  // SB-642: body and history are fetched by id before the sheet renders. Offline or on error the sheet still opens
+  // with what the list has and says the text is not loaded; no edit box is drawn over a body it has not seen.
+  if(!a._full){const f=await full(id);if(seq!==SHEET_SEQ)return;a=f||ARTICLES.find(x=>x.id===id);if(!a)return;}
+  CURRENT=a;const det=!!a._full;
   document.getElementById('sheetTitle').textContent=LABELS[a.status];
   const hist=(a.feedback_history||[]).slice().reverse();
   document.getElementById('sheetBody').innerHTML=`
@@ -360,19 +387,19 @@ function openSheet(id){
     ${a.scheduled_for?`<div class="meta" style="margin-top:8px">📅 ${fmt(a.scheduled_for)} · ${esc(a.publish_slot_label||'')}</div>`:''}
     <div class="lbl">Hook</div><div class="d-hook">${esc(a.hook||'—')}</div>
     <div id="imgZone"><div class="lbl">Header image</div><div class="muted" style="font-size:12px">Loading…</div></div>
-    <div class="lbl">Article text${a.word_count?` · ${a.word_count} words`:''}<span class="seg"><button id="segRead" class="${a.body_md?'on':''}" onclick="toggleBody('read')">Read</button><button id="segEdit" class="${a.body_md?'':'on'}" onclick="toggleBody('edit')">Edit</button></span></div>
+    ${det?`<div class="lbl">Article text${a.word_count?` · ${a.word_count} words`:''}<span class="seg"><button id="segRead" class="${a.body_md?'on':''}" onclick="toggleBody('read')">Read</button><button id="segEdit" class="${a.body_md?'':'on'}" onclick="toggleBody('edit')">Edit</button></span></div>
     <div id="bodyRead" class="reader" style="display:${a.body_md?'block':'none'}">${mdRender(a.body_md)}</div>
-    <div id="bodyEdit" style="display:${a.body_md?'none':'block'}"><textarea id="body" rows="12" placeholder="Article body (markdown)…">${esc(a.body_md||'')}</textarea><button class="btn-ghost" style="margin-top:8px;width:100%" ${act('saveBody',a.id)}>Save text</button></div>
+    <div id="bodyEdit" style="display:${a.body_md?'none':'block'}"><textarea id="body" rows="12" placeholder="Article body (markdown)…">${esc(a.body_md||'')}</textarea><button class="btn-ghost" style="margin-top:8px;width:100%" ${act('saveBody',a.id)}>Save text</button></div>`:`<div class="lbl">Article text${a.word_count?` · ${a.word_count} words`:''}</div><div class="muted" id="bodyMissing" style="font-size:13px">Article text not loaded — connect and reopen to read or edit it.</div>`}
     <div class="lbl">Editorial feedback</div>
     <textarea id="fb" rows="3" placeholder="Feedback for refactor / reprocess…">${esc(a.editorial_feedback||'')}</textarea>
     ${hist.length?`<div class="lbl">History (${hist.length})</div>${hist.map(h=>`<div style="border-left:2px solid var(--line);padding-left:12px;margin-bottom:10px"><div class="meta" style="font-size:10px;text-transform:uppercase">${fmt(h.at)} · ${esc(h.action||'')}</div><div style="font-size:13px">${esc(h.note||'')}</div></div>`).join('')}`:''}
   `;
-  const inTrash=a.status==='trashed';const hasBody=a.body_md&&a.body_md.trim().length>0;
+  const inTrash=a.status==='trashed';const withText=hasBody(a);
   let acts='';
   if(inTrash){acts=`<button class="btn-gold" ${act('restore',a.id)}>♻ Restore</button><button class="btn-danger" ${act('destroy',a.id)}>✕ Delete</button>`;}
   else if(a.status==='draft'){acts=`<button class="btn-gold" ${act('approveForWriting',a.id)}>✓ Approve for Writing</button><button class="btn-ghost" ${act('sendRevision',a.id)}>↻ Revise Idea</button><button class="btn-danger full" ${act('trash',a.id)}>🗑 Trash</button>`;}
-  else if(a.status==='approved'&&!hasBody){acts=`<div class="full" style="text-align:center;color:var(--amber);font-size:13px;padding:6px 0">⏳ Queued for Content Writer</div><button class="btn-ghost" ${act('backToDraft',a.id)}>↩ Back to Draft</button><button class="btn-danger" ${act('trash',a.id)}>🗑 Trash</button>`;}
-  else if(a.status==='in_review'||(a.status==='approved'&&hasBody)){acts=`<button class="btn-gold" ${act('openSchedule',a.id)}>📅 Schedule</button><button class="btn-ghost" ${act('sendRevision',a.id)}>↻ Revise</button><button class="btn-ghost" ${act('backToDraft',a.id)}>↩ Back to Draft</button><button class="btn-danger full" ${act('trash',a.id)}>🗑 Trash</button>`;}
+  else if(a.status==='approved'&&!withText){acts=`<div class="full" style="text-align:center;color:var(--amber);font-size:13px;padding:6px 0">⏳ Queued for Content Writer</div><button class="btn-ghost" ${act('backToDraft',a.id)}>↩ Back to Draft</button><button class="btn-danger" ${act('trash',a.id)}>🗑 Trash</button>`;}
+  else if(a.status==='in_review'||(a.status==='approved'&&withText)){acts=`<button class="btn-gold" ${act('openSchedule',a.id)}>📅 Schedule</button><button class="btn-ghost" ${act('sendRevision',a.id)}>↻ Revise</button><button class="btn-ghost" ${act('backToDraft',a.id)}>↩ Back to Draft</button><button class="btn-danger full" ${act('trash',a.id)}>🗑 Trash</button>`;}
   else if(a.status==='needs_revision'){acts=`<button class="btn-gold" ${act('approveForWriting',a.id)}>✓ Re-approve</button><button class="btn-ghost" ${act('backToDraft',a.id)}>↩ Back to Draft</button><button class="btn-danger full" ${act('trash',a.id)}>🗑 Trash</button>`;}
   else if(a.status==='scheduled'){acts=`<button class="btn-ghost" ${act('markPublished',a.id)}>🚀 Published</button><button class="btn-ghost" ${act('backToDraft',a.id)}>↩ Back to Draft</button><button class="btn-danger full" ${act('trash',a.id)}>🗑 Trash</button>`;}
   else{acts=`<button class="btn-ghost" ${act('backToDraft',a.id)}>↩ Back to Draft</button><button class="btn-danger full" ${act('trash',a.id)}>🗑 Trash</button>`;}
@@ -380,24 +407,25 @@ function openSheet(id){
   document.getElementById('sheet').classList.add('open');
   loadArticleImages(a.id);
 }
-function closeSheet(){document.getElementById('sheet').classList.remove('open');CURRENT=null;clearTimeout(IMG_POLL);}
+function closeSheet(){SHEET_SEQ++;document.getElementById('sheet').classList.remove('open');CURRENT=null;clearTimeout(IMG_POLL);}
 function toggleBody(m){document.getElementById('bodyRead').style.display=m==='read'?'block':'none';document.getElementById('bodyEdit').style.display=m==='edit'?'block':'none';document.getElementById('segRead').classList.toggle('on',m==='read');document.getElementById('segEdit').classList.toggle('on',m==='edit');}
 async function saveBody(id){const b=document.getElementById('body').value;if(await guardedPatch(id,{body_md:b,word_count:b.trim()?b.trim().split(/\s+/).length:0})){toast('Saved');await load();openSheet(id);}}
 function pushHist(a,action,note){const h=(a.feedback_history||[]).slice();h.push({at:new Date().toISOString(),action,note:note||'',by:USER&&USER.email});return h;}
-async function sendRevision(id){const a=ARTICLES.find(x=>x.id===id);const fb=document.getElementById('fb').value.trim();if(!fb){toast('Add feedback first');return;}if(await guardedPatch(id,{status:'needs_revision',editorial_feedback:fb,revision_count:(a.revision_count||0)+1,feedback_history:pushHist(a,'revision requested',fb)})){toast('Sent for revision');closeSheet();load();}}
-async function approve(id){const a=ARTICLES.find(x=>x.id===id);const fb=document.getElementById('fb').value.trim();if(await guardedPatch(id,{status:'approved',approved_by:USER&&USER.email,approved_at:new Date().toISOString(),editorial_feedback:fb||a.editorial_feedback,feedback_history:pushHist(a,'approved',fb)})){toast('Approved');closeSheet();load();}}
-async function approveForWriting(id){const a=ARTICLES.find(x=>x.id===id);const fb=document.getElementById('fb').value.trim();if(await guardedPatch(id,{status:'approved',approved_by:USER&&USER.email,approved_at:new Date().toISOString(),editorial_feedback:fb||a.editorial_feedback,feedback_history:pushHist(a,'idea approved for writing',fb||'Blessed for Content Writer')})){toast('Approved for writing');closeSheet();load();}}
-async function backToDraft(id){const a=ARTICLES.find(x=>x.id===id);if(await guardedPatch(id,{status:'draft',approved_by:null,approved_at:null,scheduled_for:null,publish_slot_label:null,feedback_history:pushHist(a,'returned to draft','')})){toast('Returned to draft');closeSheet();load();}}
-async function trash(id){const a=ARTICLES.find(x=>x.id===id);if(await guardedPatch(id,{status:'trashed',feedback_history:pushHist(a,'moved to trash','')})){toast('Moved to trash');closeSheet();load();}}
-async function restore(id){const a=ARTICLES.find(x=>x.id===id);if(await guardedPatch(id,{status:'draft',feedback_history:pushHist(a,'restored','')})){toast('Restored');closeSheet();load();}}
+async function sendRevision(id){const a=await full(id);if(!a)return;const fb=document.getElementById('fb').value.trim();if(!fb){toast('Add feedback first');return;}if(await guardedPatch(id,{status:'needs_revision',editorial_feedback:fb,revision_count:(a.revision_count||0)+1,feedback_history:pushHist(a,'revision requested',fb)})){toast('Sent for revision');closeSheet();load();}}
+async function approve(id){const a=await full(id);if(!a)return;const fb=document.getElementById('fb').value.trim();if(await guardedPatch(id,{status:'approved',approved_by:USER&&USER.email,approved_at:new Date().toISOString(),editorial_feedback:fb||a.editorial_feedback,feedback_history:pushHist(a,'approved',fb)})){toast('Approved');closeSheet();load();}}
+async function approveForWriting(id){const a=await full(id);if(!a)return;const fb=document.getElementById('fb').value.trim();if(await guardedPatch(id,{status:'approved',approved_by:USER&&USER.email,approved_at:new Date().toISOString(),editorial_feedback:fb||a.editorial_feedback,feedback_history:pushHist(a,'idea approved for writing',fb||'Blessed for Content Writer')})){toast('Approved for writing');closeSheet();load();}}
+async function backToDraft(id){const a=await full(id);if(!a)return;if(await guardedPatch(id,{status:'draft',approved_by:null,approved_at:null,scheduled_for:null,publish_slot_label:null,feedback_history:pushHist(a,'returned to draft','')})){toast('Returned to draft');closeSheet();load();}}
+async function trash(id){const a=await full(id);if(!a)return;if(await guardedPatch(id,{status:'trashed',feedback_history:pushHist(a,'moved to trash','')})){toast('Moved to trash');closeSheet();load();}}
+async function restore(id){const a=await full(id);if(!a)return;if(await guardedPatch(id,{status:'draft',feedback_history:pushHist(a,'restored','')})){toast('Restored');closeSheet();load();}}
 // SB-633: saved and library images are not part of an article's removal; article_id is ON DELETE
 // SET NULL, so they stay in the library when the article goes.
 // SB-631: an image row goes only when its file went. A removal that reported nothing kept the
 // file, so the article stays in Trash with those images and can be retried; removing it anyway
 // would strand them (article_id is ON DELETE SET NULL and the library shows only saved images).
 async function destroy(id){if(!confirm('Permanently delete this article?'))return;const {data:imgs,error:ie}=await sb.from('image_assets').select('id,storage_path,storage_bucket').eq('article_id',id).not('status','in','(saved,library)');if(ie){toast(ie.message);return;}const {kept,done,err}=await removeImages(imgs);if(err){toast('Images not removed: '+err);return;}const imgLog=imageLog(done,'manual_delete');if(kept.length){const lg=await logPurge(imgLog);toast(`${kept.length} file(s) not removed — article kept in Trash`+(lg?'':' (purge log not written)'));loadArticleImages(id);return;}const {error}=await sb.from('articles').delete().eq('id',id);if(error){await logPurge(imgLog);toast(error.message);return;}const lg=await logPurge([...imgLog,{entity_type:'article',entity_id:id,title:CURRENT&&CURRENT.title,reason:'manual_delete'}]);toast(lg?'Deleted':'Deleted — purge log not written');closeSheet();load();}
-async function markPublished(id){const url=prompt('LinkedIn post URL (optional):','');const a=ARTICLES.find(x=>x.id===id);if(await guardedPatch(id,{status:'published',published_url:url||null,feedback_history:pushHist(a,'published',url||'')})){toast('Published');closeSheet();load();}}
-async function emptyTrash(){if(offlineRefuse())return;const {data:arts}=await sb.from('articles').select('id,title').eq('status','trashed');const ids=(arts||[]).map(a=>a.id);if(!ids.length){toast('Trash already empty');return;}if(!confirm(`Permanently delete ${ids.length} article(s)?`))return;const {data:imgs,error:ie}=await sb.from('image_assets').select('id,storage_path,storage_bucket,article_id').in('article_id',ids).not('status','in','(saved,library)');if(ie){toast(ie.message);return;}const {kept,done,err}=await removeImages(imgs);if(err){toast('Images not removed: '+err);return;}const held=new Set(kept.map(i=>i.article_id));const go=(arts||[]).filter(a=>!held.has(a.id));let rows=imageLog(done,'manual_empty_trash');if(go.length){const {error}=await sb.from('articles').delete().in('id',go.map(a=>a.id));if(error){await logPurge(rows);toast(error.message);return;}rows=rows.concat(go.map(a=>({entity_type:'article',entity_id:a.id,title:a.title,reason:'manual_empty_trash'})));}const lg=await logPurge(rows);toast((held.size?`Purged ${go.length}, kept ${held.size} — ${kept.length} file(s) not removed`:`Purged ${go.length}`)+(lg?'':' — purge log not written'));load();}
+async function markPublished(id){const url=prompt('LinkedIn post URL (optional):','');const a=await full(id);if(!a)return;if(await guardedPatch(id,{status:'published',published_url:url||null,feedback_history:pushHist(a,'published',url||'')})){toast('Published');closeSheet();load();}}
+async function emptyTrash(){if(offlineRefuse())return;return inFlight('trash','emptyTrashBtn','Emptying…',emptyTrashNow);}
+async function emptyTrashNow(){const {data:arts}=await sb.from('articles').select('id,title').eq('status','trashed');const ids=(arts||[]).map(a=>a.id);if(!ids.length){toast('Trash already empty');return;}if(!confirm(`Permanently delete ${ids.length} article(s)?`))return;const {data:imgs,error:ie}=await sb.from('image_assets').select('id,storage_path,storage_bucket,article_id').in('article_id',ids).not('status','in','(saved,library)');if(ie){toast(ie.message);return;}const {kept,done,err}=await removeImages(imgs);if(err){toast('Images not removed: '+err);return;}const held=new Set(kept.map(i=>i.article_id));const go=(arts||[]).filter(a=>!held.has(a.id));let rows=imageLog(done,'manual_empty_trash');if(go.length){const {error}=await sb.from('articles').delete().in('id',go.map(a=>a.id));if(error){await logPurge(rows);toast(error.message);return;}rows=rows.concat(go.map(a=>({entity_type:'article',entity_id:a.id,title:a.title,reason:'manual_empty_trash'})));}const lg=await logPurge(rows);toast((held.size?`Purged ${go.length}, kept ${held.size} — ${kept.length} file(s) not removed`:`Purged ${go.length}`)+(lg?'':' — purge log not written'));await load();}
 
 /* images — LCE-021: mobile image curation */
 // Library images carry status 'saved' (kept from a candidate set) or 'library' (the column default).
@@ -420,7 +448,7 @@ function galScroll(el){const c=el.firstElementChild;if(!c)return;const i=Math.ro
 async function loadArticleImages(articleId){
   clearTimeout(IMG_POLL);if(!imgZoneFor(articleId))return;
   const [ir,rr]=await Promise.all([
-    sb.from('image_assets').select('*').eq('article_id',articleId).in('status',['candidate','accepted']).order('sort_order'),
+    sb.from('image_assets').select('id,status,public_url,description,sort_order').eq('article_id',articleId).in('status',['candidate','accepted']).order('sort_order'),
     sb.from('image_requests').select('id,status,error,created_at').eq('article_id',articleId).order('created_at',{ascending:false}).limit(1)]);
   const z=imgZoneFor(articleId);if(!z)return;
   if(ir.error){z.innerHTML='<div class="lbl">Header image</div><div class="muted">'+esc(ir.error.message)+'</div>';return;}
@@ -453,8 +481,17 @@ async function acceptImage(id,articleId){await setHeader(id,articleId);}
 async function setImageStatus(id,status,done){const aid=CURRENT&&CURRENT.id;const {data,error}=await sb.from('image_assets').update({status}).eq('id',id).select('id');if(error){toast(error.message);return;}if(!data||!data.length){toast('Not saved — this image changed or is no longer yours');return;}toast(done);if(aid)loadArticleImages(aid);}
 async function rejectImage(id){await setImageStatus(id,'rejected','Rejected');}
 async function saveImage(id){await setImageStatus(id,'saved','Saved to library');}
-async function requestNewImages(articleId){const b=document.getElementById('reqBtn');if(b)b.disabled=true;const fb=(document.getElementById('imgfb')||{}).value;const a=ARTICLES.find(x=>x.id===articleId);const {error}=await sb.from('image_requests').insert({article_id:articleId,prompt:a&&(a.header_image_prompt||a.hook||a.title),feedback:(fb||'').trim()||null,count:3,status:'pending'});if(error){if(b)b.disabled=false;toast(error.message);return;}toast('New set requested');IMG_WAIT=articleId;loadArticleImages(articleId);}
-async function openLibraryPicker(articleId){const p=document.getElementById('libPick');if(!p)return;if(p.innerHTML){p.innerHTML='';return;}const {data,error}=await sb.from('image_assets').select('*').in('status',LIB_STATUSES).order('updated_at',{ascending:false});if(!imgZoneFor(articleId))return;if(error){p.innerHTML='<div class="muted" style="font-size:12px;margin-top:8px">'+esc(error.message)+'</div>';return;}const imgs=data||[];if(!imgs.length){p.innerHTML='<div class="muted" style="font-size:12px;margin-top:8px">No saved images yet.</div>';return;}p.innerHTML=`<div class="muted" style="font-size:12px;margin:10px 0 4px">${imgs.length} saved image${imgs.length>1?'s':''}${imgs.length>1?' — swipe to browse.':'.'}</div>`+gallery(imgs.map(i=>`<div class="imgcard">${imgTag(i.public_url,` alt="${esc(i.description||i.prompt||'Saved image')}"`)}<div class="imgcap">${esc(i.description||i.prompt||'')}</div><div class="imgacts"><button class="btn-gold" ${act('useLibraryImage',i.id,articleId)}>Use this image</button></div></div>`).join(''),imgs.length);}
+// SB-642: one request per tap (in-flight guard on #reqBtn), and a second pending set for the same article, refused by
+// the partial unique index on pending image_requests (23505), is reported as such instead of a raw error.
+async function requestNewImages(articleId){return inFlight('req:'+articleId,'reqBtn',null,async()=>{const fb=(document.getElementById('imgfb')||{}).value;const a=ARTICLES.find(x=>x.id===articleId);const {error}=await sb.from('image_requests').insert({article_id:articleId,prompt:a&&(a.header_image_prompt||a.hook||a.title),feedback:(fb||'').trim()||null,count:3,status:'pending'});if(error){if(error.code==='23505'){toast('A set is already requested');await loadArticleImages(articleId);return;}toast(error.message);return;}toast('New set requested');IMG_WAIT=articleId;await loadArticleImages(articleId);});}
+// SB-642: the library is read 24 at a time (explicit columns, newest first, id as tie-break) with a Load more control
+// under the grid that is shown only when a full page came back.
+const LIB_PAGE=24,LIB_COLS='id,status,public_url,description,prompt,article_id,updated_at';
+let LIB_ROWS=[],PICK_ROWS=[],LIB_BUSY=false,PICK_BUSY=false;
+const libPage=from=>sb.from('image_assets').select(LIB_COLS).in('status',LIB_STATUSES).order('updated_at',{ascending:false}).order('id').range(from,from+LIB_PAGE-1);
+const moreBtn=(name,arg)=>`<button class="btn-ghost" style="width:100%;margin-top:8px;min-height:44px" ${arg?act(name,arg):act(name)}>Load more</button>`;
+async function openLibraryPicker(articleId,more){let p=document.getElementById('libPick');if(!p)return;if(!more&&p.innerHTML){p.innerHTML='';return;}if(PICK_BUSY)return;PICK_BUSY=true;let res;try{res=await libPage(more?PICK_ROWS.length:0);}finally{PICK_BUSY=false;}const {data,error}=res;if(!imgZoneFor(articleId))return;p=document.getElementById('libPick');if(!p)return;if(error){if(more)toast(error.message);else p.innerHTML='<div class="muted" style="font-size:12px;margin-top:8px">'+esc(error.message)+'</div>';return;}const page=data||[];const imgs=PICK_ROWS=more?PICK_ROWS.concat(page):page;if(!imgs.length){p.innerHTML='<div class="muted" style="font-size:12px;margin-top:8px">No saved images yet.</div>';return;}const g=p.querySelector('.gallery');const x=more&&g?g.scrollLeft:0;p.innerHTML=`<div class="muted" style="font-size:12px;margin:10px 0 4px">${imgs.length} saved image${imgs.length>1?'s':''}${imgs.length>1?' — swipe to browse.':'.'}</div>`+gallery(imgs.map(i=>`<div class="imgcard">${imgTag(i.public_url,` alt="${esc(i.description||i.prompt||'Saved image')}"`)}<div class="imgcap">${esc(i.description||i.prompt||'')}</div><div class="imgacts"><button class="btn-gold" ${act('useLibraryImage',i.id,articleId)}>Use this image</button></div></div>`).join(''),imgs.length)+(page.length<LIB_PAGE?'':moreBtn('pickMore',articleId));if(x){const ng=p.querySelector('.gallery');if(ng)ng.scrollLeft=x;}}
+function pickMore(articleId){return openLibraryPicker(articleId,true);}
 async function useLibraryImage(id,articleId){if(await setHeader(id,articleId)){const p=document.getElementById('libPick');if(p)p.innerHTML='';}}
 // Coming back to the app (phone unlocked, tab switched) refreshes the open article's images.
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&CURRENT)loadArticleImages(CURRENT.id);});
@@ -471,7 +508,7 @@ function openSchedule(id){
   document.getElementById('sheetBody').innerHTML=`<h2 style="font-size:22px;color:var(--gold)">Schedule for publish</h2><p class="muted" style="font-size:13px;margin-top:4px">Optimized LinkedIn windows. Taken slots disabled to protect 2×/week spacing.</p>${html}<div class="lbl">Custom time</div><input type="datetime-local" id="customDt"><button class="btn-ghost" style="margin-top:8px;width:100%" ${act('customSchedule',id)}>Schedule custom</button>`;
   document.getElementById('sheetActions').innerHTML=`<button class="btn-ghost full" ${act('openSheet',id)}>‹ Back to article</button>`;
 }
-async function confirmSchedule(id,iso,label){const a=ARTICLES.find(x=>x.id===id);if(await guardedPatch(id,{status:'scheduled',scheduled_for:iso,publish_slot_label:label,approved_by:(a&&a.approved_by)||(USER&&USER.email),approved_at:(a&&a.approved_at)||new Date().toISOString(),feedback_history:pushHist(a,'scheduled',label)})){toast('Scheduled');closeSheet();load();}}
+async function confirmSchedule(id,iso,label){const a=await full(id);if(!a)return;if(await guardedPatch(id,{status:'scheduled',scheduled_for:iso,publish_slot_label:label,approved_by:(a&&a.approved_by)||(USER&&USER.email),approved_at:(a&&a.approved_at)||new Date().toISOString(),feedback_history:pushHist(a,'scheduled',label)})){toast('Scheduled');closeSheet();load();}}
 function confirmScheduleAt(id,i){const c=SCHED[Number(i)];if(!c)return;return confirmSchedule(id,c.dt.toISOString(),c.slot.label);}
 async function customSchedule(id){const v=document.getElementById('customDt').value;if(!v){toast('Pick a time');return;}await confirmSchedule(id,new Date(v).toISOString(),'Custom time');}
 
@@ -489,7 +526,8 @@ function renderAgenda(){
     h+=`<div class="day"><h4>${dn[i]}</h4><div class="date">${d.getDate()}</div>${best.map(s=>`<span class="best">${s.h>12?s.h-12:s.h}:${String(s.m).padStart(2,'0')} ${s.h>=12?'PM':'AM'} ${s.tier}</span>`).join('')}${evs.map(a=>`<div class="ev" ${act('openSheet',a.id)}><div class="t">${tm(a.scheduled_for)}</div>${esc(a.title)}</div>`).join('')}</div>`;}
   document.getElementById('agenda').innerHTML=h;
 }
-async function renderLibrary(){const {data,error}=await sb.from('image_assets').select('*').in('status',LIB_STATUSES).order('updated_at',{ascending:false});const g=document.getElementById('libGrid');if(error){g.innerHTML='<div class="empty">'+esc(error.message)+'</div>';return;}const imgs=data||[];if(!imgs.length){g.innerHTML='<div class="empty">No saved images yet.</div>';return;}g.innerHTML=imgs.map(i=>`<div class="card">${openImg(i.public_url,`${imgTag(i.public_url,` class="thumb" style="margin-top:0" alt="${esc(i.description||i.prompt||'Saved image')}"`)}`)}<div class="imgcap" style="padding:8px 0">${esc(i.description||i.prompt||'Saved image')}</div><div class="foot"><span class="meta">${i.article_id?'from an article':'library'}</span><button class="btn-danger btn-tap" style="padding:7px 14px" ${act('deleteImage',i.id)}>Delete</button></div></div>`).join('');}
+async function renderLibrary(more){if(more&&LIB_BUSY)return;LIB_BUSY=true;let res;try{res=await libPage(more?LIB_ROWS.length:0);}finally{LIB_BUSY=false;}const {data,error}=res;const g=document.getElementById('libGrid');if(error){if(more)toast(error.message);else g.innerHTML='<div class="empty">'+esc(error.message)+'</div>';return;}const page=data||[];const imgs=LIB_ROWS=more?LIB_ROWS.concat(page):page;if(!imgs.length){g.innerHTML='<div class="empty">No saved images yet.</div>';return;}g.innerHTML=imgs.map(i=>`<div class="card">${openImg(i.public_url,`${imgTag(i.public_url,` class="thumb" style="margin-top:0" alt="${esc(i.description||i.prompt||'Saved image')}"`)}`)}<div class="imgcap" style="padding:8px 0">${esc(i.description||i.prompt||'Saved image')}</div><div class="foot"><span class="meta">${i.article_id?'from an article':'library'}</span><button class="btn-danger btn-tap" style="padding:7px 14px" ${act('deleteImage',i.id)}>Delete</button></div></div>`).join('')+(page.length<LIB_PAGE?'':moreBtn('libMore'));}
+function libMore(){return renderLibrary(true);}
 async function deleteImage(id){if(!confirm('Permanently delete this image?'))return;const {data,error:se}=await sb.from('image_assets').select('id,storage_path,storage_bucket,description').eq('id',id).single();if(se||!data){toast(se?se.message:'Image not found');return;}const {kept,err}=await removeImages([data]);if(err){toast('Image not removed: '+err);return;}if(kept.length){toast('File not removed — image kept');renderLibrary();return;}const lg=await logPurge([{entity_type:'image',entity_id:id,storage_path:data.storage_path,title:data.description,reason:'manual_delete'}]);toast(lg?'Deleted':'Deleted — purge log not written');renderLibrary();}
 async function renderPurged(){const {data,error}=await sb.from('lce_deletion_log').select('*').order('purged_at',{ascending:false}).limit(200);const el=document.getElementById('purgedList');if(error){el.innerHTML='<div class="empty">'+esc(error.message)+'</div>';return;}const rows=data||[];if(!rows.length){el.innerHTML='<div class="empty">Nothing purged yet.</div>';return;}const rs={auto_purge:'Auto-purge (30d)',manual_empty_trash:'Emptied trash',manual_delete:'Manual delete'};const ic={article:'📄',image:'🖼',image_request:'✨'};el.innerHTML=rows.map(r=>`<div style="display:flex;gap:11px;align-items:baseline;padding:11px 0;border-bottom:1px solid var(--line)"><span style="font-size:16px">${ic[r.entity_type]||'•'}</span><div style="flex:1"><div style="font-size:13px">${esc(r.title||r.storage_path||r.entity_type)}</div><div class="meta" style="font-size:11px">${esc(r.entity_type)} · ${esc(rs[r.reason]||r.reason||'')}</div></div><div class="meta" style="font-size:11px">${fmt(r.purged_at)}</div></div>`).join('');}
 
@@ -545,7 +583,7 @@ async function logPurge(rows){if(!rows||!rows.length)return true;const {error}=a
 /* SB-639: row ids never go into inline JS. A control carries data-act (a name from ACT_NAMES) and its arguments in
    data-a / data-b, HTML-escaped as plain attribute values; one delegated listener calls the named function. */
 let SCHED=[];
-const ACT_NAMES=new Set(['openSheet','saveBody','restore','destroy','approveForWriting','sendRevision','trash','backToDraft','openSchedule','markPublished','acceptImage','saveImage','rejectImage','requestNewImages','openLibraryPicker','useLibraryImage','deleteImage','customSchedule','confirmScheduleAt']);
+const ACT_NAMES=new Set(['libMore','pickMore','openSheet','saveBody','restore','destroy','approveForWriting','sendRevision','trash','backToDraft','openSchedule','markPublished','acceptImage','saveImage','rejectImage','requestNewImages','openLibraryPicker','useLibraryImage','deleteImage','customSchedule','confirmScheduleAt']);
 function act(fn){const args=[].slice.call(arguments,1);return 'data-act="'+fn+'"'+args.map((v,i)=>' data-'+'ab'[i]+'="'+esc(v)+'"').join('');}
 document.addEventListener('click',e=>{const el=e.target.closest&&e.target.closest('[data-act]');if(!el||el.disabled)return;const n=el.dataset.act;if(!ACT_NAMES.has(n)||typeof window[n]!=='function')return;if(WRITE_ACTS.has(n)&&offlineRefuse())return;const a=[];if('a' in el.dataset)a.push(el.dataset.a);if('b' in el.dataset)a.push(el.dataset.b);window[n].apply(null,a);});
 function esc(s){return (s==null?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -553,6 +591,13 @@ function mdRender(src){if(!src||!src.trim())return '<p class="muted">No body tex
 function fmt(iso){if(!iso)return'';const d=new Date(iso);return d.toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})+' · '+d.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});}
 function tm(iso){return new Date(iso).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});}
 function sameDay(a,b){return a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate();}
+// SB-642: in-flight guard. The button is disabled (and relabelled, if a label is given) before the first await and
+// restored on every exit path; while a key is busy a second call returns at once, so a double tap sends one request.
+// A button the view re-rendered meanwhile is a new element and is left as rendered. Offline state is re-applied after.
+const BUSY={};
+async function inFlight(key,btnId,label,fn){if(BUSY[key])return;BUSY[key]=true;const b=document.getElementById(btnId);const old=b?b.textContent:'';
+  if(b){b.disabled=true;if(label)b.textContent=label;}
+  try{return await fn();}finally{BUSY[key]=false;if(b&&b.isConnected){if(label)b.textContent=old;b.disabled=false;}applyOffline();}}
 let toastT;function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),2600);}
 
 /* new article */
@@ -567,6 +612,9 @@ function openNewArticle(){
 function closeNewSheet(){document.getElementById('newSheet').classList.remove('open');}
 async function createArticle(){
   if(offlineRefuse())return;
+  return inFlight('create','createBtn','Creating…',createArticleNow);
+}
+async function createArticleNow(){
   const title=document.getElementById('newTitle').value.trim();
   if(!title){toast('Title is required');return;}
   const pillar=document.getElementById('newPillar').value;

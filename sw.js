@@ -24,7 +24,7 @@
 // SB-639: Article Studio handler and URL hardening (cache bump per web lane rule). Merged over
 //         SB-886's v19, so v20; the shell keeps authority-editor-ui.js and delegation-toggle-ui.js.
 // SB-640: Article Studio vendors a pinned supabase-js (cache bump per web lane rule and TC-SB640-5). v21; the
-//         shell is unchanged.
+//         shell is unchanged. SB-642 (same PR, Article Studio guards and lean loads) shares this bump.
 const CACHE_NAME = 'jarvis-pwa-v21';
 const SUPABASE_HOST = 'hzqqvbvhnzmgqivfigej.supabase.co';
 
