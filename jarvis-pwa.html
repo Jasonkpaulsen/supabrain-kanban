@@ -847,17 +847,21 @@ pill.addEventListener('click',function(){curProj=this.dataset.id==='all'?'all':t
 }
 
 function renderBoard(){
-  renderProjPills();popAgentFilter();popLabelFilter();popDomainChips();
+  renderProjPills();popProjectSelect();popAgentFilter();popLabelFilter();popDomainChips();
   document.getElementById('b-loading').style.display='none';
   document.getElementById('cards-area').style.display='block';
   renderColTabs();renderBoardContent();renderProjAuto();
 }
 
+/* SB-886 follow-up: fills the edit sheet's Project select (#m-proj). Its call was dropped on
+   2026-08-02 together with the old #b-project filter (now project pills), so #m-proj had no
+   options, its value was "" and every edit-sheet Save sent project_id "" (PostgREST 22P02).
+   #b-project no longer exists, so it is filled only when present. */
 function popProjectSelect(){
   var s=document.getElementById('b-project'),m=document.getElementById('m-proj');
-  s.innerHTML='<option value="all">All Projects</option>';m.innerHTML='';
-  projects.forEach(function(p){s.innerHTML+='<option value="'+p.id+'">'+esc((p.icon||'')+' '+p.name)+'</option>';m.innerHTML+='<option value="'+p.id+'">'+esc((p.icon||'')+' '+p.name)+'</option>';});
-  s.value=curProj;
+  var opts=projects.map(function(p){return '<option value="'+esc(p.id)+'">'+esc((p.icon||'')+' '+p.name)+'</option>';}).join('');
+  if(m){var keep=m.value;m.innerHTML=opts;if(keep)m.value=keep;}
+  if(s){s.innerHTML='<option value="all">All Projects</option>'+opts;s.value=curProj;}
 }
 function popAgentFilter(){
   var s=document.getElementById('fd-agent'),seen={},o='<option value="all">All</option><option value="__un">Unassigned</option>';
@@ -1061,7 +1065,7 @@ function closeMoveSheet(){document.getElementById('move-bg').classList.remove('o
    applies the status rule (approve backlog → todo, reject → on_hold); the board
    is then re-read so the card shows what the server stored. A refusal is shown
    exactly as the database wrote it. */
-async function dbMessage(r){var raw='';try{raw=await r.text();}catch(e){}var m='';try{var b=JSON.parse(raw);m=b.message||b.error_description||b.error||b.hint||'';}catch(e){}return m||('Decision failed (HTTP '+r.status+')');}
+async function dbMessage(r,what){var raw='';try{raw=await r.text();}catch(e){}var m='';try{var b=JSON.parse(raw);m=b.message||b.error_description||b.error||b.hint||'';}catch(e){}return m||((what||'Decision')+' failed (HTTP '+r.status+')');}
 async function runDecision(it,d,note){
   if(deciding||!it)return;
   if(offlineGuard())return;
@@ -1249,10 +1253,12 @@ document.getElementById('btn-save').addEventListener('click',async function(){
   if(offlineGuard())return;
   var title=document.getElementById('m-name').value.trim();if(!title){toast('Title required','error');return;}
   var data={title:title,description:document.getElementById('m-desc').value.trim()||null,project_id:document.getElementById('m-proj').value,status:(editItem&&editItem.status==='cancelled')?'cancelled':document.getElementById('m-status').value,priority:document.getElementById('m-pri').value,due_date:document.getElementById('m-due').value||null,assignee:document.getElementById('m-assignee').value.trim()||null,updated_at:new Date().toISOString()};
+  /* SB-886 follow-up: an edit never sends an empty project_id; the stored project is kept. */
+  if(editItem&&!data.project_id)delete data.project_id;
   var selLbls=[];document.querySelectorAll('#m-labels .m-lbl.sel').forEach(function(c){selLbls.push(c.dataset.id);});
   try{var h=await hdr();var itemId;
-    if(editItem){var r=await fetch(SB_URL+'/rest/v1/work_items?id=eq.'+editItem.id,{method:'PATCH',headers:Object.assign({},h,{'Prefer':'return=representation'}),body:JSON.stringify(data)});if(!r.ok)throw new Error('Update failed');itemId=editItem.id;}
-    else{data.sort_order=items.filter(function(i){return i.status===data.status;}).length;var r=await fetch(SB_URL+'/rest/v1/work_items',{method:'POST',headers:Object.assign({},h,{'Prefer':'return=representation'}),body:JSON.stringify(data)});if(!r.ok)throw new Error('Create failed');var rows=await r.json();itemId=rows[0].id;}
+    if(editItem){var r=await fetch(SB_URL+'/rest/v1/work_items?id=eq.'+editItem.id,{method:'PATCH',headers:Object.assign({},h,{'Prefer':'return=representation'}),body:JSON.stringify(data)});if(!r.ok)throw new Error(await dbMessage(r,'Update'));itemId=editItem.id;}
+    else{data.sort_order=items.filter(function(i){return i.status===data.status;}).length;var r=await fetch(SB_URL+'/rest/v1/work_items',{method:'POST',headers:Object.assign({},h,{'Prefer':'return=representation'}),body:JSON.stringify(data)});if(!r.ok)throw new Error(await dbMessage(r,'Create'));var rows=await r.json();itemId=rows[0].id;}
     await fetch(SB_URL+'/rest/v1/work_item_labels?work_item_id=eq.'+itemId,{method:'DELETE',headers:h});
     if(selLbls.length){var lr=selLbls.map(function(lid){return{work_item_id:itemId,label_id:lid};});await fetch(SB_URL+'/rest/v1/work_item_labels',{method:'POST',headers:h,body:JSON.stringify(lr)});}
     // Capture the mode first: closeModal() nulls editItem, so reading it
