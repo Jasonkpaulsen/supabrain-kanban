@@ -115,7 +115,8 @@ test("the dialog opens on Keep as is, Enter in a field never saves, and save is 
     "Enter in the level and category fields is swallowed");
   assert.match(src, /if \(e\.key === 'Enter' && e\.target && e\.target\.id !== 'ae-go' && e\.target\.id !== 'ae-keep'\) e\.preventDefault\(\);/,
     "Enter anywhere else in the dialog is swallowed");
-  const refs = src.match(/\bsave\b/g) || [];
+  // String literals are user-facing text (the SB-886 rework's "Use Change… to save them"), not references.
+  const refs = src.replace(/'(?:[^'\\\n]|\\.)*'/g, "''").match(/\bsave\b/g) || [];
   assert.equal(refs.length, 2, "save appears only in its definition and the #ae-go click listener");
   assert.match(src, /getElementById\('ae-go'\)\.addEventListener\('click', save\)/);
   // The section's button only opens the dialog.
@@ -158,10 +159,82 @@ for (const file of BOARDS) {
   });
 }
 
-test("sw.js precaches authority-editor-ui.js and moved past jarvis-pwa-v18", () => {
+test("sw.js precaches authority-editor-ui.js and moved past jarvis-pwa-v22", () => {
   const src = read("sw.js");
   assert.match(src, /'\.\/authority-editor-ui\.js'/);
   const m = src.match(/const CACHE_NAME = 'jarvis-pwa-v(\d+)';/);
   assert.ok(m, "CACHE_NAME is jarvis-pwa-v<N>");
-  assert.ok(Number(m![1]) >= 19, `CACHE_NAME is v${m![1]}, expected v19 or later`);
+  assert.ok(Number(m![1]) >= 23, `CACHE_NAME is v${m![1]}, expected v23 or later (SB-886 rework)`);
+});
+
+// SB-886 rework (Architect 2d2b64cc, Jason 2026-12-06 09:38 ET): the sheet's Save is
+// blocked while a level/category change is pending, so it can never say "Updated"
+// for a level it did not save.
+test("pendingChange is patchBody: non-null exactly when the selects differ from the stored row", () => {
+  const cur = { id: "x", authority_level: 3, action_category: "engineering_execution" };
+  assert.deepEqual(UI.pendingChange(cur, "4", "engineering_execution"), { authority_level: 4 });
+  assert.deepEqual(UI.pendingChange(cur, "3", "governance_change"), { action_category: "governance_change" });
+  assert.equal(UI.pendingChange(cur, "3", "engineering_execution"), null, "set back to stored: Save is not blocked");
+  assert.equal(UI.pendingChange(cur, "", ""), null);
+  assert.equal(UI.pendingChange(null, "", ""), null);
+  for (const [l, c] of [["4", "x"], ["0", "engineering_execution"], ["3", "engineering_execution"], ["9", "y"]] as const) {
+    assert.deepEqual(UI.pendingChange(cur, l, c), UI.patchBody(cur, l, c));
+  }
+});
+
+test("blockedText names the stored level and category and says nothing was saved", () => {
+  assert.equal(UI.blockedText({ authority_level: 3, action_category: "engineering_execution" }),
+    "Level/category not saved. Use Change… to save them, or set them back to the stored L3 · engineering_execution. Nothing was saved.");
+  assert.equal(UI.blockedText({ authority_level: null, action_category: null }),
+    "Level/category not saved. Use Change… to save them, or set them back to the stored L? · no category. Nothing was saved.");
+});
+
+test("the Save guard is one capture-phase click listener on document, ahead of the board's Save handler, that sends nothing", () => {
+  const src = code(read(FILE));
+  assert.match(src, /document\.addEventListener\('click', guardSave, true\);/, "capture phase on document");
+  const fn = src.slice(src.indexOf("function guardSave("), src.indexOf("function init("));
+  assert.ok(fn.length > 0, "guardSave is defined");
+  assert.match(fn, /closest\('#btn-save, #btn-save-modal'\)/, "the PWA/index Save and the dashboard Save");
+  assert.match(fn, /if \(!t \|\| !isJ\(\) \|\| !ticket \|\| !stored\) return;/, "not Jason, a new ticket or no stored row: Save untouched");
+  assert.match(fn, /!pendingChange\(stored, lv\.value, ct\.value\)\) return;/, "nothing pending: Save untouched");
+  assert.match(fn, /e\.preventDefault\(\);\s*e\.stopImmediatePropagation\(\);/, "the board's handler never runs");
+  assert.match(fn, /getElementById\('ae-sec-err'\)/, "the reason shows in the Authority section");
+  assert.match(fn, /cfg\.toast\(m, 'error', 8000\);/, "and as an error toast");
+  assert.match(fn, /getElementById\('ae-change'\)/, "focus moves to Change…");
+  assert.doesNotMatch(fn, /\bfetch\(/, "the guard sends nothing");
+});
+
+// SB-886 rework addition (JARVIS 2026-12-06, after Jason's 09:41 ET L4 -> L3 on SB-874,
+// which enforce_authority_floor kept at the governance_change minimum L4).
+const MAP = [{ category: "engineering_execution", level: 1 }, { category: "governance_change", level: 4 }, { category: "research", level: 0 }];
+test("levelOptions marks and disables levels below the category minimum, except the stored level in the stored category", () => {
+  const gov = { authority_level: 4, action_category: "governance_change" };
+  assert.deepEqual(UI.levelOptions(gov, "governance_change", MAP).map((o: any) => [o.level, o.disabled, o.text]), [
+    [0, true, "L0 (below the governance_change minimum L4)"],
+    [1, true, "L1 (below the governance_change minimum L4)"],
+    [2, true, "L2 (below the governance_change minimum L4)"],
+    [3, true, "L3 (below the governance_change minimum L4)"],
+    [4, false, "L4"],
+  ]);
+  const legacy = { authority_level: 2, action_category: "governance_change" };
+  assert.equal(UI.levelOptions(legacy, "governance_change", MAP)[2].disabled, false, "the stored level stays selectable in its own category");
+  assert.equal(UI.levelOptions(legacy, "research", MAP)[2].disabled, false);
+  const l2 = { authority_level: 2, action_category: "research" };
+  assert.equal(UI.levelOptions(l2, "governance_change", MAP)[2].disabled, true, "another category: the stored level is below its minimum");
+  assert.deepEqual(UI.levelOptions(l2, "unknown_cat", MAP).map((o: any) => o.disabled), [false, false, false, false, false], "no known minimum: nothing disabled");
+  assert.deepEqual(UI.levelOptions(l2, "research", null).map((o: any) => o.text), ["L0", "L1", "L2", "L3", "L4"]);
+});
+
+test("floorText explains a re-read that kept the category minimum above the requested level", () => {
+  assert.equal(UI.floorText({ authority_level: 3 }, { authority_level: 4, action_category: "governance_change" }, MAP),
+    "The governance_change category has a minimum of L4; the server kept L4.");
+  assert.equal(UI.floorText({ authority_level: 3, action_category: "governance_change" }, { authority_level: 4, action_category: "governance_change" }, MAP),
+    "The governance_change category has a minimum of L4; the server kept L4.");
+  assert.equal(UI.floorText({ authority_level: 4 }, { authority_level: 3, action_category: "engineering_execution" }, MAP), null, "lower than asked: not a floor");
+  assert.equal(UI.floorText({ authority_level: 2 }, { authority_level: 3, action_category: "governance_change" }, MAP), null, "higher, but not the minimum");
+  assert.equal(UI.floorText({ action_category: "governance_change" }, { authority_level: 4, action_category: "governance_change" }, MAP), null, "no level was asked for");
+  assert.equal(UI.floorText({ authority_level: 0 }, { authority_level: 1, action_category: "nope" }, MAP), null, "unknown category");
+  const src = code(read(FILE));
+  assert.match(src, /var floored = asked \? null : floorText\(body, now, cats\);/);
+  assert.match(src, /else if \(floored\) cfg\.toast\(floored, 'error', 8000\);/);
 });
