@@ -78,12 +78,45 @@
     if (cat && cat !== cur.action_category) body.action_category = cat;
     return Object.keys(body).length ? body : null;
   }
+  /* SB-886 rework (Architect 2d2b64cc): a level/category change is pending when
+     the selects differ from the stored row, which is exactly when patchBody would
+     send something. The sheet's Save is blocked while this is non-null. */
+  function pendingChange(cur, rawLevel, rawCategory) {
+    return patchBody(cur, rawLevel, rawCategory);
+  }
+  /* The text shown in the Authority section and the toast when Save is blocked. */
+  function blockedText(cur) {
+    cur = cur || {};
+    return 'Level/category not saved. Use Change… to save them, or set them back to the stored ' +
+      lvlText(cur.authority_level) + ' · ' + (cur.action_category || 'no category') + '. Nothing was saved.';
+  }
   /* The category floor the server applies (enforce_authority_floor), or null. */
   function floorFor(list, category) {
     var f = (list || []).filter(function (c) { return c.category === category; })[0];
     return f && typeof f.level === 'number' ? f.level : null;
   }
   function lvlText(v) { return v === null || v === undefined || v === '' ? 'L?' : 'L' + v; }
+  /* SB-886 rework (JARVIS 2026-12-06, after Jason's 09:41 ET L4 -> L3 on SB-874):
+     the Level choices for a category. A level below the category's minimum
+     (authority_action_map.default_level, which enforce_authority_floor applies)
+     is marked and disabled, except the stored level while the category is the
+     stored one, so the selects can always be set back to what is stored. */
+  function levelOptions(cur, category, list) {
+    cur = cur || {};
+    var floor = floorFor(list, category);
+    return LEVELS.map(function (l) {
+      var below = floor !== null && l < floor && !(l === cur.authority_level && category === cur.action_category);
+      return { level: l, disabled: below, text: 'L' + l + (below ? ' (below the ' + category + ' minimum L' + floor + ')' : '') };
+    });
+  }
+  /* The error toast when the re-read shows a higher level than requested and it is
+     the category's minimum; null otherwise. */
+  function floorText(body, now, list) {
+    if (!body || !now || !('authority_level' in body)) return null;
+    var floor = floorFor(list, now.action_category);
+    if (floor === null || now.authority_level !== floor || !(now.authority_level > body.authority_level)) return null;
+    return 'The ' + now.action_category + ' category has a minimum of L' + floor + '; the server kept L' + floor + '.';
+  }
 
   /* The same reading of a PostgREST error body as dbMessage() on the boards. */
   async function dbMessage(r, what) {
@@ -173,8 +206,9 @@
     var s = stored || {};
     var lvlOpts = (s.authority_level === null || s.authority_level === undefined
       ? '<option value="" selected>L? (not set)</option>' : '') +
-      LEVELS.map(function (l) {
-        return '<option value="' + l + '"' + (s.authority_level === l ? ' selected' : '') + '>L' + l + '</option>';
+      levelOptions(s, s.action_category, cats).map(function (o) {
+        return '<option value="' + o.level + '"' + (s.authority_level === o.level ? ' selected' : '') +
+          (o.disabled ? ' disabled' : '') + '>' + esc(o.text) + '</option>';
       }).join('');
     var list = cats || [];
     var known = list.some(function (c) { return c.category === s.action_category; });
@@ -193,8 +227,15 @@
     b.innerHTML = h;
     var lv = document.getElementById('ae-level'), ct = document.getElementById('ae-cat'), ch = document.getElementById('ae-change');
     var sync = function () { ch.disabled = busy || !patchBody(stored, lv.value, ct.value); };
+    // A new category moves the minimum: re-mark the level choices (the selected one stays as chosen).
+    var mark = function () {
+      levelOptions(stored, ct.value, cats).forEach(function (o) {
+        var op = lv.querySelector('option[value="' + o.level + '"]');
+        if (op) { op.disabled = o.disabled; op.textContent = o.text; }
+      });
+    };
     lv.addEventListener('change', sync);
-    ct.addEventListener('change', sync);
+    ct.addEventListener('change', function () { mark(); sync(); });
     // Enter in a field never opens or saves anything.
     [lv, ct].forEach(function (el) {
       el.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
@@ -286,7 +327,9 @@
       var asked = Object.keys(body).every(function (k) { return now[k] === body[k]; });
       var unchanged = now.authority_level === t.authority_level && now.action_category === t.action_category;
       var summary = (now.ticket_code || 'Ticket') + ' is ' + lvlText(now.authority_level) + ' · ' + (now.action_category || 'no category');
+      var floored = asked ? null : floorText(body, now, cats);
       if (asked) cfg.toast(summary, 'success', 4000);
+      else if (floored) cfg.toast(floored, 'error', 8000);
       else if (unchanged) cfg.toast('The server did not change ' + (now.ticket_code || 'the ticket') + ': still ' + lvlText(now.authority_level) + ' · ' + (now.action_category || 'no category'), 'error', 8000);
       else cfg.toast(summary + ' (the server stored this, not what was asked)', 'error', 8000);
       if (mySeq === seq) {
@@ -328,6 +371,34 @@
     });
   }
 
+  /* SB-886 rework (Jason 2026-12-06 09:38 ET: Save said "Updated" but the level
+     did not change; Architect 2d2b64cc). The sheet's Save (#btn-save on the PWA
+     and index, #btn-save-modal on the dashboard) never sends authority_level or
+     action_category; only Change… does. So while the Authority selects differ
+     from the stored row on Jason's login, Save is blocked: this capture-phase
+     listener on document runs before the board's own click handler on the
+     button, stops it, and nothing is sent. The sheet stays open with its edits,
+     the reason shows in the Authority section and as an error toast, and focus
+     moves to Change…. Enter or Space on Save arrive as the same click.
+     Otherwise (selects equal to stored, not Jason, a new ticket) it returns
+     without acting and Save works as before. */
+  function guardSave(e) {
+    var t = e.target && e.target.closest ? e.target.closest('#btn-save, #btn-save-modal') : null;
+    if (!t || !isJ() || !ticket || !stored) return;
+    var b = box();
+    if (!b || b.style.display === 'none') return;
+    var lv = document.getElementById('ae-level'), ct = document.getElementById('ae-cat');
+    if (!lv || !ct || !pendingChange(stored, lv.value, ct.value)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var m = blockedText(stored);
+    var se = document.getElementById('ae-sec-err');
+    if (se) { se.textContent = m; se.classList.add('open'); }
+    cfg.toast(m, 'error', 8000);
+    var ch = document.getElementById('ae-change');
+    if (ch) ch.focus();
+  }
+
   function init(c) { cfg = c; injectCss(); injectDialog(); }
 
   /* The board globals this module reads. A board that lacks any of them is not
@@ -360,6 +431,8 @@
       // A read: the board reloads its cards so the level shows everywhere.
       reload: typeof w.loadAll === 'function' ? function () { return w.loadAll(); } : null,
     });
+    // Before the board's Save handler: blocks Save while a level/category change is pending.
+    document.addEventListener('click', guardSave, true);
     var openModal = w.openModal, openNewModal = w.openNewModal, closeModal = w.closeModal;
     w.openModal = function (itemId) {
       var r = openModal.apply(this, arguments);   // sets the held item before its first await
@@ -390,6 +463,10 @@
     categoriesFrom: categoriesFrom,
     levelFrom: levelFrom,
     patchBody: patchBody,
+    pendingChange: pendingChange,
+    blockedText: blockedText,
+    levelOptions: levelOptions,
+    floorText: floorText,
     floorFor: floorFor,
   };
   root.AuthorityEditorUI = api;

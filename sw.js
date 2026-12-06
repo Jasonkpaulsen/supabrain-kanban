@@ -28,7 +28,11 @@
 // SB-886 follow-up: the edit sheet's Project select is filled again, an edit never sends an empty
 //         project_id, and a failed Save shows the server's message (jarvis-pwa.html, index.html). v22 so
 //         installed apps fetch the fixed pages instead of the cached v21 ones; the shell is unchanged.
-const CACHE_NAME = 'jarvis-pwa-v22';
+// SB-886 rework: the edit sheet's Save is blocked while the Authority level/category selects differ
+//         from the stored row, so it can no longer say "Updated" for a level it did not save
+//         (authority-editor-ui.js). v23 so installed apps fetch the new module instead of the cached v22
+//         one; the shell is unchanged.
+const CACHE_NAME = 'jarvis-pwa-v23';
 const SUPABASE_HOST = 'hzqqvbvhnzmgqivfigej.supabase.co';
 
 // App shell files to precache

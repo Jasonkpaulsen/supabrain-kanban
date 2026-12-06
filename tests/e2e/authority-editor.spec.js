@@ -72,6 +72,16 @@ async function installAuthority(page, backend) {
       st.requests.push({ method: 'PATCH', url: req.url(), body });
       return json(route, { code: '42501', message: REFUSAL, details: 'ticket AE-001: authority_level 3 to 4', hint: null }, 403);
     }
+    if (st.patch204) {
+      // SB-886 rework E2: the PATCH answers 204 (return=minimal). 'keep' leaves the row
+      // as it was (the re-read shows the old level); 'apply' stores the body.
+      st.requests.push({ method: 'PATCH', url: req.url(), body });
+      if (st.patch204 === 'apply') {
+        const id = new URL(req.url()).searchParams.get('id').replace(/^eq\./, '');
+        Object.assign(st.items.find((i) => i.id === id), body);
+      }
+      return route.fulfill({ status: 204, body: '' });
+    }
     if (st.floor) {
       // enforce_authority_floor: a level below the category default is raised to it.
       st.requests.push({ method: 'PATCH', url: req.url(), body });
@@ -80,6 +90,8 @@ async function installAuthority(page, backend) {
       Object.assign(it, body);
       const f = CATEGORIES.find((c) => c.action_category === it.action_category);
       if (f && it.authority_level < f.default_level) it.authority_level = f.default_level;
+      // 'row': answer with the floored row, as PostgREST does under return=representation.
+      if (st.floor === 'row') return json(route, [it]);
       return route.fulfill({ status: 204, body: '' });
     }
     return route.fallback();
@@ -158,7 +170,9 @@ for (const file of ['jarvis-dashboard.html', 'jarvis-pwa.html', 'index.html']) {
       await expect(sec(page)).toHaveAttribute('data-sb886', 'authority-editor');
       await expect(page.locator('#ae-level')).toHaveValue('3');
       await expect(page.locator('#ae-cat')).toHaveValue('engineering_execution');
-      await expect(page.locator('#ae-level option')).toHaveText(['L0', 'L1', 'L2', 'L3', 'L4']);
+      // engineering_execution's minimum is L1 (SB-886 rework: below-minimum levels are marked and disabled).
+      await expect(page.locator('#ae-level option')).toHaveText(['L0 (below the engineering_execution minimum L1)', 'L1', 'L2', 'L3', 'L4']);
+      await expect(page.locator('#ae-level option[disabled]')).toHaveCount(1);
       await expect(page.locator('#ae-cat option')).toHaveText(CATEGORIES.map((c) => `${c.action_category} (L${c.default_level})`));
       await expect(page.locator('#ae-change')).toBeDisabled();
       expect(catReads(backend)).toHaveLength(1);
@@ -343,4 +357,151 @@ for (const width of [360, 390]) {
       expect(errors).toEqual([]);
     });
   }
+}
+
+// ── SB-886 rework (Jason 2026-12-06 09:38 ET; Architect 2d2b64cc E1-E3) ─────
+// The sheet's Save never sends authority_level or action_category, so while the
+// Authority selects differ from the stored row it is blocked: nothing is sent, the
+// sheet stays open with its edits, the reason shows in the section and as a toast,
+// and focus moves to Change…. Set back to stored, Save is today's Save.
+const BOARD = {
+  'jarvis-dashboard.html': { save: '#btn-save-modal', title: '#m-title', sheet: '#modal-overlay', open: /active/ },
+  'jarvis-pwa.html': { save: '#btn-save', title: '#m-name', sheet: '#modal-bg', open: /open/ },
+  'index.html': { save: '#btn-save', title: '#m-name', sheet: '#modal-bg', open: /open/ },
+};
+const BLOCKED = 'Level/category not saved. Use Change… to save them, or set them back to the stored L3 · engineering_execution. Nothing was saved.';
+const sheetCalls = (b, from) => b.state.requests.slice(from)
+  .filter((r) => r.url.includes('/rest/v1/work_items') || r.url.includes('/rest/v1/work_item_labels'));
+
+for (const file of ['jarvis-dashboard.html', 'jarvis-pwa.html', 'index.html']) {
+  const B = BOARD[file];
+  test.describe(`@sb886 rework ${file}`, () => {
+    test('TC-SB886-E1 a pending level change blocks Save: 0 requests, the sheet and its edits stay, focus on Change…; set back, Save is today\'s Save', async ({ page }) => {
+      const { backend, errors } = await openJason(page, file, T.approved);
+      await page.selectOption('#ae-level', '4');
+      await page.fill(B.title, 'Approved L3 ticket, title edited');
+      const from = backend.state.requests.length;
+      await page.click(B.save);
+      await expect(page.locator('#ae-sec-err')).toHaveText(BLOCKED);
+      await expect(page.locator('#ae-sec-err')).toBeVisible();
+      await expect(page.locator('.toast.error', { hasText: 'Level/category not saved' })).toHaveText(BLOCKED);
+      await expect(page.locator('#ae-change')).toBeFocused();
+      await expect(page.locator(B.sheet)).toHaveClass(B.open);
+      await expect(page.locator(B.title)).toHaveValue('Approved L3 ticket, title edited');
+      await expect(page.locator('#ae-level')).toHaveValue('4');
+      // Enter and Space on Save itself are the same click: still blocked.
+      await page.focus(B.save);
+      await page.keyboard.press('Enter');
+      await page.focus(B.save);
+      await page.keyboard.press('Space');
+      await page.waitForTimeout(300);   // give a wrongly sent call time to show up
+      expect(sheetCalls(backend, from)).toEqual([]);
+      expect(writes(backend)).toEqual([]);
+      await expect(page.locator('.toast', { hasText: /^Updated$/ })).toHaveCount(0);
+      await expect(page.locator(B.sheet)).toHaveClass(B.open);
+      await expect(dlg(page)).toBeHidden();
+      // Set back to stored: Save sends exactly today's PATCH and says "Updated".
+      await page.selectOption('#ae-level', '3');
+      await page.click(B.save);
+      await expect(page.locator('.toast', { hasText: /^Updated$/ })).toHaveCount(1);
+      expect(patches(backend)).toHaveLength(1);
+      const body = patches(backend)[0].body;
+      expect(patches(backend)[0].url).toMatch(/\/rest\/v1\/work_items\?id=eq\.00000000-0000-4000-8000-000000000886$/);
+      expect(body.title).toBe('Approved L3 ticket, title edited');
+      expect(body).not.toHaveProperty('authority_level');
+      expect(body).not.toHaveProperty('action_category');
+      expect(backend.state.items.find((i) => i.id === T.approved.id).authority_level).toBe(3);
+      expect(errors).toEqual([]);
+    });
+
+    test('TC-SB886-E1b a pending category change alone also blocks Save', async ({ page }) => {
+      const { backend, errors } = await openJason(page, file, T.approved);
+      await page.selectOption('#ae-cat', 'governance_change');
+      const from = backend.state.requests.length;
+      await page.click(B.save);
+      await expect(page.locator('#ae-sec-err')).toHaveText(BLOCKED);
+      await expect(page.locator('#ae-change')).toBeFocused();
+      await page.waitForTimeout(300);
+      expect(sheetCalls(backend, from)).toEqual([]);
+      expect(writes(backend)).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
+    test('TC-SB886-E2 Change… whose re-read shows the old level: an error toast naming L3, Stored: L3, no success toast', async ({ page }) => {
+      const { backend, errors } = await openJason(page, file, T.approved);
+      backend.state.patch204 = 'keep';
+      await page.selectOption('#ae-level', '4');
+      await page.click('#ae-change');
+      await page.click('#ae-go');
+      const err = page.locator('.toast.error', { hasText: 'did not change' });
+      await expect(err).toHaveCount(1);
+      await expect(err).toContainText('L3');
+      await expect(page.locator('#ae-stored')).toContainText('Stored: L3 · engineering_execution');
+      await expect(page.locator('.toast.success', { hasText: 'AE-001 is' })).toHaveCount(0);
+      expect(patches(backend)).toHaveLength(1);
+      expect(patches(backend)[0].body).toEqual({ authority_level: 4 });
+      expect(writes(backend)).toHaveLength(1);
+      expect(errors).toEqual([]);
+    });
+
+    test('TC-SB886-E2b Change… whose re-read shows L4: a success toast "… is L4 …" and Stored: L4', async ({ page }) => {
+      const { backend, errors } = await openJason(page, file, T.approved);
+      backend.state.patch204 = 'apply';
+      await page.selectOption('#ae-level', '4');
+      await page.click('#ae-change');
+      await page.click('#ae-go');
+      await expect(page.locator('.toast.success', { hasText: 'AE-001 is L4' })).toHaveCount(1);
+      await expect(page.locator('#ae-stored')).toContainText('Stored: L4 · engineering_execution');
+      await expect(page.locator('.toast.error')).toHaveCount(0);
+      expect(patches(backend)).toHaveLength(1);
+      expect(patches(backend)[0].body).toEqual({ authority_level: 4 });
+      expect(errors).toEqual([]);
+    });
+
+    test('TC-SB886-E4 levels below the category minimum are marked and disabled; a floored re-read says the server kept the minimum', async ({ page }) => {
+      const { backend, errors } = await openJason(page, file, T.l2);
+      backend.state.floor = 'row';
+      // process_change (minimum L2): L0 and L1 are below it; L2 (stored) and up are open.
+      await expect(page.locator('#ae-level option[disabled]')).toHaveText([
+        'L0 (below the process_change minimum L2)', 'L1 (below the process_change minimum L2)']);
+      await page.selectOption('#ae-level', '3');
+      await page.selectOption('#ae-cat', 'governance_change');
+      // governance_change (minimum L4): L0-L3 are marked and disabled; the chosen L3 stays chosen.
+      await expect(page.locator('#ae-level option')).toHaveText([
+        'L0 (below the governance_change minimum L4)', 'L1 (below the governance_change minimum L4)',
+        'L2 (below the governance_change minimum L4)', 'L3 (below the governance_change minimum L4)', 'L4']);
+      await expect(page.locator('#ae-level option[disabled]')).toHaveCount(4);
+      await expect(page.locator('#ae-level option[value="4"]')).toBeEnabled();
+      await expect(page.locator('#ae-level')).toHaveValue('3');
+      await page.click('#ae-change');
+      await expect(page.locator('#ae-chg')).toHaveText('Level: L2 → L3Category: process_change → governance_change');
+      await page.click('#ae-go');
+      const t = page.locator('.toast.error', { hasText: 'minimum' });
+      await expect(t).toHaveText('The governance_change category has a minimum of L4; the server kept L4.');
+      await expect(page.locator('.toast.success', { hasText: 'AE-002 is' })).toHaveCount(0);
+      await expect(page.locator('#ae-stored')).toContainText('Stored: L4 · governance_change');
+      expect(patches(backend)).toHaveLength(1);
+      expect(patches(backend)[0].body).toEqual({ authority_level: 3, action_category: 'governance_change' });
+      expect(writes(backend)).toHaveLength(1);
+      // The sheet now starts from L4 · governance_change: L0-L3 disabled, L4 selected.
+      await expect(page.locator('#ae-level')).toHaveValue('4');
+      await expect(page.locator('#ae-level option[disabled]')).toHaveCount(4);
+      expect(errors).toEqual([]);
+    });
+
+    test('TC-SB886-E3 not Jason: the section is hidden, no category read, and Save sends the normal PATCH', async ({ page }) => {
+      const { backend, errors } = await open(page, file, false);
+      await openTicket(page, T.approved.id);
+      await expect(sec(page)).toBeHidden();
+      await page.fill(B.title, 'Edited by a session that is not Jason');
+      await page.click(B.save);
+      await expect(page.locator('.toast', { hasText: /^Updated$/ })).toHaveCount(1);
+      expect(catReads(backend)).toHaveLength(0);
+      expect(patches(backend)).toHaveLength(1);
+      expect(patches(backend)[0].body.title).toBe('Edited by a session that is not Jason');
+      expect(patches(backend)[0].body).not.toHaveProperty('authority_level');
+      expect(patches(backend)[0].body).not.toHaveProperty('action_category');
+      expect(errors).toEqual([]);
+    });
+  });
 }
