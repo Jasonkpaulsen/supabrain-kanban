@@ -25,7 +25,10 @@
 //         SB-886's v19, so v20; the shell keeps authority-editor-ui.js and delegation-toggle-ui.js.
 // SB-640: Article Studio vendors a pinned supabase-js (cache bump per web lane rule and TC-SB640-5). v21; the
 //         shell is unchanged. SB-642 (same PR, Article Studio guards and lean loads) shares this bump.
-const CACHE_NAME = 'jarvis-pwa-v21';
+// SB-886 follow-up: the edit sheet's Project select is filled again, an edit never sends an empty
+//         project_id, and a failed Save shows the server's message (jarvis-pwa.html, index.html). v22 so
+//         installed apps fetch the fixed pages instead of the cached v21 ones; the shell is unchanged.
+const CACHE_NAME = 'jarvis-pwa-v22';
 const SUPABASE_HOST = 'hzqqvbvhnzmgqivfigej.supabase.co';
 
 // App shell files to precache
