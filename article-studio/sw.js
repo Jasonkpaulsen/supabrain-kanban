@@ -8,7 +8,8 @@
 // SB-640: v9, the vendored supabase-js (pinned 2.112.3) joins the shell, so an offline cold start after one
 // online visit has the library and reaches the sign-in or board screen instead of a blank page.
 // SB-642: shares the v9 bump (same PR): in-flight guards, stars() clamp, lean list load, library paged at 24.
-const CACHE = 'article-studio-v9';
+// SB-637/SB-641: v10, approval through Approve & schedule (server-stamped) and Eastern Time scheduling.
+const CACHE = 'article-studio-v10';
 const SHELL = ['./', './index.html', './config.js', './manifest.webmanifest', './icon.svg', './vendor/supabase-js-2.112.3.umd.js'];
 
 self.addEventListener('install', (e) => {

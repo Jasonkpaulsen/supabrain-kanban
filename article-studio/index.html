@@ -238,13 +238,25 @@ const STATUSES=['draft','in_review','needs_revision','approved','scheduled','pub
 const LABELS={draft:'Draft',in_review:'In Review',needs_revision:'Revision',approved:'Approved',scheduled:'Scheduled',published:'Published',trashed:'Trash'};
 /* Canonical filter-tab order (single source of truth — LCE-023). Lifecycle first, then All, Trash dead last. */
 const STATUS_TAB_ORDER=['draft','in_review','needs_revision','approved','scheduled','published','all','trashed'];
+/* SB-641: Eastern Time. Slots, the custom picker, fmt()/tm() and the week calendar use America/New_York whatever the
+   device zone; scheduled_for stays a UTC instant. Intl only formats, so etToUtc finds the instant for an ET wall time
+   from the ET offset (two passes). Slots are 10:00-16:00 and never fall in a DST gap. */
+const ET_TZ='America/New_York';
+const ET_FMT=new Intl.DateTimeFormat('en-US',{timeZone:ET_TZ,hourCycle:'h23',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',weekday:'short'});
+const ET_DOW={Sun:0,Mon:1,Tue:2,Wed:3,Thu:4,Fri:5,Sat:6};
+function etParts(d){const o={};ET_FMT.formatToParts(d).forEach(p=>{o[p.type]=p.value;});return {y:+o.year,mo:+o.month,d:+o.day,h:+o.hour,mi:+o.minute,s:+o.second,dow:ET_DOW[o.weekday]};}
+function etOffsetMin(d){const p=etParts(d);return Math.round((Date.UTC(p.y,p.mo-1,p.d,p.h,p.mi,p.s)-Math.floor(d.getTime()/1000)*1000)/60000);}
+// The instant whose ET wall clock reads y-mo-d h:mi (mo 1-12). null when that wall time does not exist (spring-forward gap);
+// a repeated wall time (fall-back hour) resolves to its first occurrence (EDT).
+function etToUtc(y,mo,d,h,mi){const g=Date.UTC(y,mo-1,d,h,mi);let t=g-etOffsetMin(new Date(g))*60000;t=g-etOffsetMin(new Date(t))*60000;const r=new Date(t);const p=etParts(r);return (p.y===y&&p.mo===mo&&p.d===d&&p.h===h&&p.mi===mi)?r:null;}
+const etDayKey=d=>{const p=etParts(d);return p.y*10000+p.mo*100+p.d;};
 const SLOTS=[
-  {dow:3,h:16,m:0,tier:'peak',label:'Wed 4:00 PM — peak of the week'},
-  {dow:2,h:10,m:0,tier:'prime',label:'Tue 10:00 AM — morning prime'},
-  {dow:4,h:15,m:0,tier:'prime',label:'Thu 3:00 PM — afternoon prime'},
-  {dow:2,h:16,m:0,tier:'good',label:'Tue 4:00 PM — afternoon'},
-  {dow:3,h:11,m:0,tier:'good',label:'Wed 11:00 AM — late morning'},
-  {dow:4,h:10,m:0,tier:'good',label:'Thu 10:00 AM — morning'},
+  {dow:3,h:16,m:0,tier:'peak',label:'Wed 4:00 PM ET — peak of the week'},
+  {dow:2,h:10,m:0,tier:'prime',label:'Tue 10:00 AM ET — morning prime'},
+  {dow:4,h:15,m:0,tier:'prime',label:'Thu 3:00 PM ET — afternoon prime'},
+  {dow:2,h:16,m:0,tier:'good',label:'Tue 4:00 PM ET — afternoon'},
+  {dow:3,h:11,m:0,tier:'good',label:'Wed 11:00 AM ET — late morning'},
+  {dow:4,h:10,m:0,tier:'good',label:'Thu 10:00 AM ET — morning'},
 ];
 let ARTICLES=[],FILTER='all',VIEW='board',CURRENT=null,USER=null;
 
@@ -348,7 +360,7 @@ function renderRecs(){
   if(awaitWrite)r.push(`<b>${awaitWrite}</b> approved idea(s) queued for Content Writer.`);
   const reviewable=ARTICLES.filter(a=>a.status==='in_review'||(a.status==='approved'&&hasBody(a))).length;
   if(reviewable)r.push(`<b>${reviewable}</b> article(s) ready for editorial review.`);
-  r.push(`Best windows: <b>Wed 4 PM</b>, then Tue/Thu. Avoid weekends.`);
+  r.push(`Best windows: <b>Wed 4 PM ET</b>, then Tue/Thu. Avoid weekends.`);
   document.getElementById('recs').innerHTML=`<h2>Recommendations</h2><ul>${r.map(x=>`<li>${x}</li>`).join('')}</ul>`;
 }
 function renderTabs(){
@@ -392,7 +404,8 @@ async function openSheet(id){
     ${a.scheduled_for?`<div class="meta" style="margin-top:8px">📅 ${fmt(a.scheduled_for)} · ${esc(a.publish_slot_label||'')}</div>`:''}
     <div class="lbl">Hook</div><div class="d-hook">${esc(a.hook||'—')}</div>
     <div id="imgZone"><div class="lbl">Header image</div><div class="muted" style="font-size:12px">Loading…</div></div>
-    ${det?`<div class="lbl">Article text${a.word_count?` · ${a.word_count} words`:''}<span class="seg"><button id="segRead" class="${a.body_md?'on':''}" onclick="toggleBody('read')">Read</button><button id="segEdit" class="${a.body_md?'':'on'}" onclick="toggleBody('edit')">Edit</button></span></div>
+    ${det&&a.status==='published'?`<div class="lbl">Article text${a.word_count?` · ${a.word_count} words`:''}</div>
+    <div id="bodyRead" class="reader">${mdRender(a.body_md)}</div><div class="muted" id="bodyLocked" style="font-size:12px;margin-top:6px">Published text is read only.</div>`:det?`<div class="lbl">Article text${a.word_count?` · ${a.word_count} words`:''}<span class="seg"><button id="segRead" class="${a.body_md?'on':''}" onclick="toggleBody('read')">Read</button><button id="segEdit" class="${a.body_md?'':'on'}" onclick="toggleBody('edit')">Edit</button></span></div>
     <div id="bodyRead" class="reader" style="display:${a.body_md?'block':'none'}">${mdRender(a.body_md)}</div>
     <div id="bodyEdit" style="display:${a.body_md?'none':'block'}"><textarea id="body" rows="12" placeholder="Article body (markdown)…">${esc(a.body_md||'')}</textarea><button class="btn-ghost" style="margin-top:8px;width:100%" ${act('saveBody',a.id)}>Save text</button></div>`:`<div class="lbl">Article text${a.word_count?` · ${a.word_count} words`:''}</div><div class="muted" id="bodyMissing" style="font-size:13px">Article text not loaded — connect and reopen to read or edit it.</div>`}
     <div class="lbl">Editorial feedback</div>
@@ -404,7 +417,7 @@ async function openSheet(id){
   if(inTrash){acts=`<button class="btn-gold" ${act('restore',a.id)}>♻ Restore</button><button class="btn-danger" ${act('destroy',a.id)}>✕ Delete</button>`;}
   else if(a.status==='draft'){acts=`<button class="btn-gold" ${act('approveForWriting',a.id)}>✓ Approve for Writing</button><button class="btn-ghost" ${act('sendRevision',a.id)}>↻ Revise Idea</button><button class="btn-danger full" ${act('trash',a.id)}>🗑 Trash</button>`;}
   else if(a.status==='approved'&&!withText){acts=`<div class="full" style="text-align:center;color:var(--amber);font-size:13px;padding:6px 0">⏳ Queued for Content Writer</div><button class="btn-ghost" ${act('backToDraft',a.id)}>↩ Back to Draft</button><button class="btn-danger" ${act('trash',a.id)}>🗑 Trash</button>`;}
-  else if(a.status==='in_review'||(a.status==='approved'&&withText)){acts=`<button class="btn-gold" ${act('openSchedule',a.id)}>📅 Schedule</button><button class="btn-ghost" ${act('sendRevision',a.id)}>↻ Revise</button><button class="btn-ghost" ${act('backToDraft',a.id)}>↩ Back to Draft</button><button class="btn-danger full" ${act('trash',a.id)}>🗑 Trash</button>`;}
+  else if(a.status==='in_review'||(a.status==='approved'&&withText)){acts=`<button class="btn-gold" ${act('openSchedule',a.id)}>✓ Approve &amp; schedule</button><button class="btn-ghost" ${act('sendRevision',a.id)}>↻ Revise</button><button class="btn-ghost" ${act('backToDraft',a.id)}>↩ Back to Draft</button><button class="btn-danger full" ${act('trash',a.id)}>🗑 Trash</button>`;}
   else if(a.status==='needs_revision'){acts=`<button class="btn-gold" ${act('approveForWriting',a.id)}>✓ Re-approve</button><button class="btn-ghost" ${act('backToDraft',a.id)}>↩ Back to Draft</button><button class="btn-danger full" ${act('trash',a.id)}>🗑 Trash</button>`;}
   else if(a.status==='scheduled'){acts=`<button class="btn-ghost" ${act('markPublished',a.id)}>🚀 Published</button><button class="btn-ghost" ${act('backToDraft',a.id)}>↩ Back to Draft</button><button class="btn-danger full" ${act('trash',a.id)}>🗑 Trash</button>`;}
   else{acts=`<button class="btn-ghost" ${act('backToDraft',a.id)}>↩ Back to Draft</button><button class="btn-danger full" ${act('trash',a.id)}>🗑 Trash</button>`;}
@@ -414,11 +427,13 @@ async function openSheet(id){
 }
 function closeSheet(){SHEET_SEQ++;document.getElementById('sheet').classList.remove('open');CURRENT=null;clearTimeout(IMG_POLL);}
 function toggleBody(m){document.getElementById('bodyRead').style.display=m==='read'?'block':'none';document.getElementById('bodyEdit').style.display=m==='edit'?'block':'none';document.getElementById('segRead').classList.toggle('on',m==='read');document.getElementById('segEdit').classList.toggle('on',m==='edit');}
-async function saveBody(id){const b=document.getElementById('body').value;if(await guardedPatch(id,{body_md:b,word_count:b.trim()?b.trim().split(/\s+/).length:0})){toast('Saved');await load();openSheet(id);}}
+// SB-637: published text is read only (the server refuses it too). A text change on a scheduled article is returned to
+// In Review by the server (approval and publish time cleared); the toast says so after the reload.
+async function saveBody(id){const a0=ARTICLES.find(x=>x.id===id);if(a0&&a0.status==='published'){toast('Published text is read only');return;}const was=a0&&a0.status;const b=document.getElementById('body').value;if(await guardedPatch(id,{body_md:b,word_count:b.trim()?b.trim().split(/\s+/).length:0})){await load();const n=ARTICLES.find(x=>x.id===id);toast(was==='scheduled'&&n&&n.status==='in_review'?'Saved. The text changed after approval, so it is back In Review and unscheduled.':'Saved');openSheet(id);}}
 function pushHist(a,action,note){const h=(a.feedback_history||[]).slice();h.push({at:new Date().toISOString(),action,note:note||'',by:USER&&USER.email});return h;}
 async function sendRevision(id){const a=await full(id);if(!a)return;const fb=document.getElementById('fb').value.trim();if(!fb){toast('Add feedback first');return;}if(await guardedPatch(id,{status:'needs_revision',editorial_feedback:fb,revision_count:(a.revision_count||0)+1,feedback_history:pushHist(a,'revision requested',fb)})){toast('Sent for revision');closeSheet();load();}}
-async function approve(id){const a=await full(id);if(!a)return;const fb=document.getElementById('fb').value.trim();if(await guardedPatch(id,{status:'approved',approved_by:USER&&USER.email,approved_at:new Date().toISOString(),editorial_feedback:fb||a.editorial_feedback,feedback_history:pushHist(a,'approved',fb)})){toast('Approved');closeSheet();load();}}
-async function approveForWriting(id){const a=await full(id);if(!a)return;const fb=document.getElementById('fb').value.trim();if(await guardedPatch(id,{status:'approved',approved_by:USER&&USER.email,approved_at:new Date().toISOString(),editorial_feedback:fb||a.editorial_feedback,feedback_history:pushHist(a,'idea approved for writing',fb||'Blessed for Content Writer')})){toast('Approved for writing');closeSheet();load();}}
+// SB-637: idea approval is not the editorial approval; it carries no approved_by/approved_at (Approve & schedule does).
+async function approveForWriting(id){const a=await full(id);if(!a)return;const fb=document.getElementById('fb').value.trim();if(await guardedPatch(id,{status:'approved',editorial_feedback:fb||a.editorial_feedback,feedback_history:pushHist(a,'idea approved for writing',fb||'Blessed for Content Writer')})){toast('Approved for writing');closeSheet();load();}}
 async function backToDraft(id){const a=await full(id);if(!a)return;if(await guardedPatch(id,{status:'draft',approved_by:null,approved_at:null,scheduled_for:null,publish_slot_label:null,feedback_history:pushHist(a,'returned to draft','')})){toast('Returned to draft');closeSheet();load();}}
 async function trash(id){const a=await full(id);if(!a)return;if(await guardedPatch(id,{status:'trashed',feedback_history:pushHist(a,'moved to trash','')})){toast('Moved to trash');closeSheet();load();}}
 async function restore(id){const a=await full(id);if(!a)return;if(await guardedPatch(id,{status:'draft',feedback_history:pushHist(a,'restored','')})){toast('Restored');closeSheet();load();}}
@@ -502,20 +517,29 @@ async function useLibraryImage(id,articleId){if(await setHeader(id,articleId)){c
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&CURRENT)loadArticleImages(CURRENT.id);});
 
 /* scheduling */
-function nextSlotDate(slot,after){const d=new Date(after.getTime());d.setSeconds(0,0);for(let i=0;i<21;i++){const c=new Date(d.getTime()+i*864e5);if(c.getDay()===slot.dow){c.setHours(slot.h,slot.m,0,0);if(c>after)return c;}}return null;}
+// SB-641: the slot's dow/h/m are an ET wall time; calendar days are counted in ET; strictly after `after`.
+function nextSlotDate(slot,after){const p=etParts(after);for(let i=0;i<21;i++){const day=new Date(Date.UTC(p.y,p.mo-1,p.d+i));if(day.getUTCDay()!==slot.dow)continue;const c=etToUtc(day.getUTCFullYear(),day.getUTCMonth()+1,day.getUTCDate(),slot.h,slot.m);if(c&&c>after)return c;}return null;}
 function takenTimes(){return ARTICLES.filter(a=>a.status==='scheduled'&&a.scheduled_for).map(a=>new Date(a.scheduled_for).getTime());}
+// SB-637: Approve & schedule. The approval covers the text the server holds, so the picker opens only when the text is
+// loaded and the editor holds no unsaved change (its value equals the text it was rendered with).
 function openSchedule(id){
+  const a=ARTICLES.find(x=>x.id===id);if(!a)return;
+  if(!a._full){toast('Open the article text first');return;}
+  const be=document.getElementById('body');if(be&&be.value!==be.defaultValue){toast('Save or discard your text changes first');return;}
   const taken=takenTimes();const now=new Date();let cands=[];
   SLOTS.forEach(s=>{let after=now;for(let k=0;k<3;k++){const dt=nextSlotDate(s,after);if(!dt)break;cands.push({slot:s,dt});after=new Date(dt.getTime()+60000);}});
   cands.sort((a,b)=>a.dt-b.dt);
   SCHED=cands.slice(0,12);const html=SCHED.map((c,i)=>{const t=taken.some(x=>Math.abs(x-c.dt.getTime())<36e5);return `<div class="slot ${t?'taken':''}" ${t?'':act('confirmScheduleAt',id,String(i))}><div><div>${fmt(c.dt.toISOString())}</div><div class="tier tier-${c.slot.tier}">${c.slot.tier}${t?' · taken':''}</div></div></div>`;}).join('');
-  document.getElementById('sheetTitle').textContent='Schedule';
-  document.getElementById('sheetBody').innerHTML=`<h2 style="font-size:22px;color:var(--gold)">Schedule for publish</h2><p class="muted" style="font-size:13px;margin-top:4px">Optimized LinkedIn windows. Taken slots disabled to protect 2×/week spacing.</p>${html}<div class="lbl">Custom time</div><input type="datetime-local" id="customDt"><button class="btn-ghost" style="margin-top:8px;width:100%" ${act('customSchedule',id)}>Schedule custom</button>`;
+  document.getElementById('sheetTitle').textContent='Approve & schedule';
+  document.getElementById('sheetBody').innerHTML=`<h2 style="font-size:22px;color:var(--gold)">Approve &amp; schedule</h2><p class="muted" style="font-size:13px;margin-top:4px">Approving schedules this text for the time you pick. Times are Eastern (ET). Taken slots disabled to protect 2×/week spacing.</p>${html}<div class="lbl">Custom time (ET)</div><input type="datetime-local" id="customDt"><button class="btn-ghost" style="margin-top:8px;width:100%" ${act('customSchedule',id)}>Approve &amp; schedule custom</button>`;
   document.getElementById('sheetActions').innerHTML=`<button class="btn-ghost full" ${act('openSheet',id)}>‹ Back to article</button>`;
 }
-async function confirmSchedule(id,iso,label){const a=await full(id);if(!a)return;if(await guardedPatch(id,{status:'scheduled',scheduled_for:iso,publish_slot_label:label,approved_by:(a&&a.approved_by)||(USER&&USER.email),approved_at:(a&&a.approved_at)||new Date().toISOString(),feedback_history:pushHist(a,'scheduled',label)})){toast('Scheduled');closeSheet();load();}}
+// SB-637: approved_by/approved_at are a fallback only: the server trigger replaces them with the JWT email and now();
+// they keep a stamp if the database is ever rolled back to the pass-through. No body_md in this write.
+async function confirmSchedule(id,iso,label){const a=await full(id);if(!a)return;if(!(a.status==='in_review'||(a.status==='approved'&&hasBody(a)))){toast('Only an article in review can be approved');return;}if(await guardedPatch(id,{status:'scheduled',scheduled_for:iso,publish_slot_label:label,approved_by:USER&&USER.email,approved_at:new Date().toISOString(),feedback_history:pushHist(a,'approved & scheduled',label)})){toast('Approved & scheduled');closeSheet();load();}}
 function confirmScheduleAt(id,i){const c=SCHED[Number(i)];if(!c)return;return confirmSchedule(id,c.dt.toISOString(),c.slot.label);}
-async function customSchedule(id){const v=document.getElementById('customDt').value;if(!v){toast('Pick a time');return;}await confirmSchedule(id,new Date(v).toISOString(),'Custom time');}
+// SB-641: the picker's wall time is read as ET, whatever the device zone.
+async function customSchedule(id){const v=document.getElementById('customDt').value;const m=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(v||'');if(!m){toast('Pick a time');return;}const dt=etToUtc(+m[1],+m[2],+m[3],+m[4],+m[5]);if(!dt){toast('That time does not exist in ET (clocks change). Pick another.');return;}await confirmSchedule(id,dt.toISOString(),'Custom time');}
 
 /* views */
 function setView(v){VIEW=v;
@@ -524,11 +548,12 @@ function setView(v){VIEW=v;
   ['stats','recs'].forEach(x=>{document.getElementById(x).style.display=v==='lib'?'none':'';});
   if(v==='cal')renderAgenda();if(v==='lib')renderLibrary();if(v==='purged')renderPurged();
 }
+// SB-641: the week (Monday to Friday) and each article's day are ET calendar days; d is the day's ET date read with getUTC*.
 function renderAgenda(){
-  const now=new Date();const mon=new Date(now);mon.setDate(now.getDate()-((now.getDay()+6)%7));mon.setHours(0,0,0,0);
+  const p=etParts(new Date());const mon=Date.UTC(p.y,p.mo-1,p.d-((p.dow+6)%7));
   const dn=['Monday','Tuesday','Wednesday','Thursday','Friday'];const sched=ARTICLES.filter(a=>a.status==='scheduled'&&a.scheduled_for);
-  let h='';for(let i=0;i<5;i++){const d=new Date(mon.getTime()+i*864e5);const evs=sched.filter(a=>sameDay(new Date(a.scheduled_for),d));const best=SLOTS.filter(s=>s.dow===d.getDay());
-    h+=`<div class="day"><h4>${dn[i]}</h4><div class="date">${d.getDate()}</div>${best.map(s=>`<span class="best">${s.h>12?s.h-12:s.h}:${String(s.m).padStart(2,'0')} ${s.h>=12?'PM':'AM'} ${s.tier}</span>`).join('')}${evs.map(a=>`<div class="ev" ${act('openSheet',a.id)}><div class="t">${tm(a.scheduled_for)}</div>${esc(a.title)}</div>`).join('')}</div>`;}
+  let h='';for(let i=0;i<5;i++){const d=new Date(mon+i*864e5);const key=d.getUTCFullYear()*10000+(d.getUTCMonth()+1)*100+d.getUTCDate();const evs=sched.filter(a=>etDayKey(new Date(a.scheduled_for))===key);const best=SLOTS.filter(s=>s.dow===d.getUTCDay());
+    h+=`<div class="day"><h4>${dn[i]}</h4><div class="date">${d.getUTCDate()}</div>${best.map(s=>`<span class="best">${s.h>12?s.h-12:s.h}:${String(s.m).padStart(2,'0')} ${s.h>=12?'PM':'AM'} ET ${s.tier}</span>`).join('')}${evs.map(a=>`<div class="ev" ${act('openSheet',a.id)}><div class="t">${tm(a.scheduled_for)}</div>${esc(a.title)}</div>`).join('')}</div>`;}
   document.getElementById('agenda').innerHTML=h;
 }
 async function renderLibrary(more){if(more&&LIB_BUSY)return;LIB_BUSY=true;let res;try{res=await libPage(more?LIB_ROWS.length:0);}finally{LIB_BUSY=false;}const {data,error}=res;const g=document.getElementById('libGrid');if(error){if(more)toast(error.message);else g.innerHTML='<div class="empty">'+esc(error.message)+'</div>';return;}const page=data||[];const imgs=LIB_ROWS=more?LIB_ROWS.concat(page):page;if(!imgs.length){g.innerHTML='<div class="empty">No saved images yet.</div>';return;}g.innerHTML=imgs.map(i=>`<div class="card">${openImg(i.public_url,`${imgTag(i.public_url,` class="thumb" style="margin-top:0" alt="${esc(i.description||i.prompt||'Saved image')}"`)}`)}<div class="imgcap" style="padding:8px 0">${esc(i.description||i.prompt||'Saved image')}</div><div class="foot"><span class="meta">${i.article_id?'from an article':'library'}</span><button class="btn-danger btn-tap" style="padding:7px 14px" ${act('deleteImage',i.id)}>Delete</button></div></div>`).join('')+(page.length<LIB_PAGE?'':moreBtn('libMore'));}
@@ -593,9 +618,9 @@ function act(fn){const args=[].slice.call(arguments,1);return 'data-act="'+fn+'"
 document.addEventListener('click',e=>{const el=e.target.closest&&e.target.closest('[data-act]');if(!el||el.disabled)return;const n=el.dataset.act;if(!ACT_NAMES.has(n)||typeof window[n]!=='function')return;if(WRITE_ACTS.has(n)&&offlineRefuse())return;const a=[];if('a' in el.dataset)a.push(el.dataset.a);if('b' in el.dataset)a.push(el.dataset.b);window[n].apply(null,a);});
 function esc(s){return (s==null?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function mdRender(src){if(!src||!src.trim())return '<p class="muted">No body text yet. Switch to Edit to add it.</p>';const lines=esc(src).split(/\r?\n/);let html='',inList=false;const inline=s=>s.replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g,'<a href="$2" target="_blank">$1</a>').replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>').replace(/(^|[^*])\*([^*]+)\*/g,'$1<em>$2</em>');const cl=()=>{if(inList){html+='</ul>';inList=false;}};for(let ln of lines){if(/^\s*[-*]\s+/.test(ln)){if(!inList){html+='<ul>';inList=true;}html+='<li>'+inline(ln.replace(/^\s*[-*]\s+/,''))+'</li>';continue;}cl();if(/^###\s+/.test(ln))html+='<h3>'+inline(ln.replace(/^###\s+/,''))+'</h3>';else if(/^##\s+/.test(ln))html+='<h2>'+inline(ln.replace(/^##\s+/,''))+'</h2>';else if(/^#\s+/.test(ln))html+='<h1>'+inline(ln.replace(/^#\s+/,''))+'</h1>';else if(/^\s*---\s*$/.test(ln))html+='<hr>';else if(ln.trim()==='')html+='';else html+='<p>'+inline(ln)+'</p>';}cl();return html;}
-function fmt(iso){if(!iso)return'';const d=new Date(iso);return d.toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})+' · '+d.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});}
-function tm(iso){return new Date(iso).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});}
-function sameDay(a,b){return a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate();}
+// SB-641: every displayed time is Eastern and says so.
+function fmt(iso){if(!iso)return'';const d=new Date(iso);return d.toLocaleDateString('en-US',{timeZone:ET_TZ,weekday:'short',month:'short',day:'numeric'})+' · '+d.toLocaleTimeString('en-US',{timeZone:ET_TZ,hour:'numeric',minute:'2-digit'})+' ET';}
+function tm(iso){return new Date(iso).toLocaleTimeString('en-US',{timeZone:ET_TZ,hour:'numeric',minute:'2-digit'})+' ET';}
 // SB-642: in-flight guard. The button is disabled (and relabelled, if a label is given) before the first await and
 // restored on every exit path; while a key is busy a second call returns at once, so a double tap sends one request.
 // A button the view re-rendered meanwhile is a new element and is left as rendered. Offline state is re-applied after.
