@@ -82,7 +82,8 @@ test("AC5: no select('*') on articles or image_assets; the list names no body or
 });
 
 test("AC5: write actions that extend history load the full row first", () => {
-  for (const fn of ["sendRevision", "approve", "approveForWriting", "backToDraft", "trash", "restore", "confirmSchedule"]) {
+  // SB-637 removed the dead approve() (no caller, not in ACT_NAMES); the rest still load the full row first.
+  for (const fn of ["sendRevision", "approveForWriting", "backToDraft", "trash", "restore", "confirmSchedule"]) {
     const re = new RegExp(`async function ${fn}\\([^)]*\\)\\{const a=await full\\(id\\);if\\(!a\\)return;`);
     assert.match(JS, re, fn);
   }
