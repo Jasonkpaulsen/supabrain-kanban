@@ -211,7 +211,7 @@ begin
   n := 0;
   begin perform public.crm_resolve_import_conflict(cBd, 'dismissed');
   exception when others then if sqlstate = 'P0002' then n := 1; end if; end;
-  select count(*) into m from public.crm_import_conflicts;     -- RLS: B sees only B's
+  select count(*) filter (where user_id <> ub) into m from public.crm_import_conflicts;     -- RLS: B sees only B's (SB-584: B may own real conflicts)
   select count(*) into k from public.crm_external_ids where person_id = pAda;
   r := r || jsonb_build_object('TC-SB477-V8', case
          when (res->>'created')::int = 3 and (res->>'linked')::int = 0 and n = 1 and m = 0 and k = 0
