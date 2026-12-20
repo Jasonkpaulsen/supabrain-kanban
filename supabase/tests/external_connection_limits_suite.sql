@@ -102,7 +102,11 @@ begin
       insert into public.external_connection_audit_log (connection_id, principal_user_id, oauth_client_id, tool_name, operation, outcome)
         select conn, principal, cid, 'update_work_item', 'write', 'allowed' from generate_series(1, 120 - b_write - n);
       select * into pw from public.external_connection_precheck(conn, 'create_work_item');
-      r := r || jsonb_build_object('TC-SB826-F3', case when not pw.allowed and pw.reason_code = 'rate_limited' and n >= 59
+      -- SB-833: traffic-independent split check (was n >= 59, which failed with live writes in the hour).
+      -- Both connections carry fixture writes, so the active one alone stays under 120 and only the
+      -- cross-connection count can refuse. The cap guard above (b_write < 119) keeps n >= 1.
+      r := r || jsonb_build_object('TC-SB826-F3', case when not pw.allowed and pw.reason_code = 'rate_limited'
+                                                          and n >= 1 and 120 - b_write - n >= 1
              then 'pass' else format('FAIL: allowed %s reason %s (rows on second connection %s)', pw.allowed, pw.reason_code, n) end);
       raise exception '%', rb;
     exception when others then
