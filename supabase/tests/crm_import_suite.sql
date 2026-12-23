@@ -3,6 +3,14 @@
 -- Runs as two signed-in users inside one transaction that always ends by raising,
 -- so every row it creates is rolled back. Run as postgres.
 -- Pass = the raised message starts with "CRM-IMPORT PASS".
+--
+-- SB-933: TC-SB477-V12.owned.<t> runs A1-A8 of public.crm_assert_owned_table inline (the function itself is unchanged);
+-- only A4 is narrowed, to accept the one exact RESTRICTIVE oauth_client_deny policy of SB-595. Every A-check runs and
+-- a FAIL names each failing check. TC-SB477-V12.oauth_deny.<t> requires that exact policy. TC-SB475-V2 accepts only the
+-- SB-576/SB-575 steward cron jobs 15 and 16 in their exact shape (jobname, schedule, command, run as postgres on database
+-- postgres), active or not.
+-- Run it with the default search_path ("$user", public, extensions). Under an empty search_path pg_policies shows
+-- public.oauth_client_id(), so the owned and oauth_deny checks give a false FAIL (fail-closed; JARVIS R103(3)).
 
 do $suite$
 declare
@@ -14,6 +22,8 @@ declare
   cFam uuid; cBd uuid; iEv uuid;
   p1 jsonb; p2 jsonb; p2b jsonb; p3 jsonb; pe jsonb; big jsonb;
   snap_before text; snap_after text; upd_s timestamptz; a_people int; a_audit int;
+  p_table regclass; errs text[]; jobs text;
+  deny_expr constant text := '(( SELECT oauth_client_id() AS oauth_client_id) IS NULL)';
 begin
   perform set_config('request.jwt.claims', json_build_object('sub', ua, 'role', 'authenticated')::text, true);
   set local role authenticated;
@@ -236,13 +246,82 @@ begin
   r := r || jsonb_build_object('TC-SB477-V12.no_session', case when n = 3 then 'pass' else format('FAIL: %s of 3 raised 42501', n) end);
 
   -- --------------------------------------------------- catalog: TC-SB477-V12 privileges, TC-SB475-V2
+  -- TC-SB477-V12.owned.<t>: A1-A8 of public.crm_assert_owned_table (prosrc e2d707c8), copied word for word, each in its
+  -- own block so that every check runs; only A4 differs (SB-933). TC-SB477-V12.oauth_deny.<t>: the exact SB-595 policy.
   foreach t in array array['crm_import_batches','crm_external_ids','crm_import_conflicts'] loop
+    p_table := ('public.' || t)::regclass;
+    errs := '{}';
     begin
-      perform public.crm_assert_owned_table(('public.' || t)::regclass);
-      r := r || jsonb_build_object('TC-SB477-V12.owned.' || t, 'pass');
-    exception when others then
-      r := r || jsonb_build_object('TC-SB477-V12.owned.' || t, 'FAIL: ' || sqlerrm);
+      if not (select relrowsecurity from pg_catalog.pg_class where oid = p_table) then
+        raise exception 'A1: RLS off on %', t;
+      end if;
+    exception when others then errs := errs || sqlerrm;
     end;
+    begin
+      select count(*) into n from pg_catalog.pg_policies
+       where schemaname = 'public' and tablename = t and roles = '{authenticated}'
+         and coalesce(qual, with_check) like '%user_id = ( SELECT auth.uid()%';
+      if n <> 4 then raise exception 'A2: % has % owner policies, expected 4', t, n; end if;
+    exception when others then errs := errs || sqlerrm;
+    end;
+    begin
+      if exists (select 1 from pg_catalog.pg_policies where schemaname = 'public' and tablename = t
+                  and cmd = 'UPDATE' and (qual is null or with_check is null)) then
+        raise exception 'A3: % UPDATE policy lacks USING or WITH CHECK', t;
+      end if;
+    exception when others then errs := errs || sqlerrm;
+    end;
+    begin
+      -- A4 (SB-933): as in crm_assert_owned_table, except that it ignores the one exact SB-595 policy:
+      -- oauth_client_deny, RESTRICTIVE, {authenticated}, ALL, USING = WITH CHECK = (( SELECT oauth_client_id() AS oauth_client_id) IS NULL)
+      if exists (select 1 from pg_catalog.pg_policies where schemaname = 'public' and tablename = t
+                  and coalesce(qual, with_check) not like '%user_id = ( SELECT auth.uid()%'
+                  and not coalesce(policyname = 'oauth_client_deny' and permissive = 'RESTRICTIVE' and roles = '{authenticated}'
+                                   and cmd = 'ALL' and qual = deny_expr and with_check = deny_expr, false)) then
+        raise exception 'A4: % has a policy that does not test ownership', t;
+      end if;
+    exception when others then errs := errs || sqlerrm;
+    end;
+    begin
+      if has_table_privilege('anon', p_table, 'select,insert,update,delete,truncate,references,trigger') then
+        raise exception 'A5: anon holds a privilege on %', t;
+      end if;
+    exception when others then errs := errs || sqlerrm;
+    end;
+    begin
+      if not (has_table_privilege('authenticated', p_table, 'select')
+          and has_table_privilege('authenticated', p_table, 'insert')
+          and has_table_privilege('authenticated', p_table, 'update')
+          and has_table_privilege('authenticated', p_table, 'delete')) then
+        raise exception 'A6: authenticated lacks a CRUD grant on %', t;
+      end if;
+    exception when others then errs := errs || sqlerrm;
+    end;
+    begin
+      if has_table_privilege('authenticated', p_table, 'truncate') then
+        raise exception 'A7: authenticated can TRUNCATE %, which bypasses RLS and the audit', t;
+      end if;
+    exception when others then errs := errs || sqlerrm;
+    end;
+    begin
+      select count(*) into n from pg_catalog.pg_trigger
+       where tgrelid = p_table and not tgisinternal
+         and tgname in ('trg_' || t || '_10_archive', 'trg_' || t || '_20_updated_at',
+                        'trg_' || t || '_90_audit_delete', 'trg_' || t || '_90_audit_change');
+      if n <> 4 then raise exception 'A8: % has % of the 4 standard triggers', t, n; end if;
+    exception when others then errs := errs || sqlerrm;
+    end;
+    r := r || jsonb_build_object('TC-SB477-V12.owned.' || t,
+           case when cardinality(errs) = 0 then 'pass' else 'FAIL: ' || array_to_string(errs, '; ') end);
+    select count(*) into n from pg_catalog.pg_policies
+     where schemaname = 'public' and tablename = t and policyname = 'oauth_client_deny' and permissive = 'RESTRICTIVE'
+       and roles = '{authenticated}' and cmd = 'ALL' and qual = deny_expr and with_check = deny_expr;
+    r := r || jsonb_build_object('TC-SB477-V12.oauth_deny.' || t, case when n = 1 then 'pass'
+           else format('FAIL: %s has no RESTRICTIVE oauth_client_deny for ALL to {authenticated} using and with check %s (found: %s)',
+                       t, deny_expr, coalesce((select string_agg(format('%s %s to %s for %s using %s with check %s', p.policyname, p.permissive,
+                                                 p.roles, p.cmd, coalesce(p.qual, '<null>'), coalesce(p.with_check, '<null>')), '; ' order by p.policyname)
+                                                 from pg_catalog.pg_policies p
+                                                where p.schemaname = 'public' and p.tablename = t and p.policyname like 'oauth_client%'), 'none')) end);
   end loop;
   select count(*) into n from pg_proc p join pg_namespace s on s.oid = p.pronamespace
    where s.nspname = 'public' and p.proname like 'crm\_%' and p.prosecdef and has_function_privilege('authenticated', p.oid, 'execute');
@@ -251,8 +330,18 @@ begin
   r := r || jsonb_build_object('TC-SB477-V12.functions', case when n = 0 and m = 0 then 'pass' else format('FAIL: definer %s anon %s', n, m) end);
   select count(*) into n from pg_proc p join pg_namespace s on s.oid = p.pronamespace
    where s.nspname = 'public' and p.proname like 'crm\_%' and p.prosrc ~* 'net\.http_';
-  select count(*) into m from cron.job where command ~* 'crm_';
-  r := r || jsonb_build_object('TC-SB475-V2', case when n = 0 and m = 0 then 'pass' else format('FAIL: net refs %s cron %s', n, m) end);
+  -- cron (SB-933): any job that touches crm_ (command) or crm (jobname), or is job 15/16, must be one of the two steward
+  -- jobs of SB-576/SB-575 in its exact shape (jobid, jobname, schedule, command md5, username, database), active or not.
+  select count(*), string_agg(format('jobid %s jobname %s schedule %s username %s database %s active %s', j.jobid, coalesce(j.jobname, '<null>'),
+                                     j.schedule, j.username, j.database, j.active), '; ' order by j.jobid)
+    into m, jobs
+    from cron.job j
+   where (j.command ~* 'crm_' or coalesce(j.jobname, '') ~* 'crm' or j.jobid in (15, 16))
+     and (j.jobid, coalesce(j.jobname, ''), j.schedule, md5(j.command), j.username, j.database) not in
+         ((15, 'crm-steward-daily', '20 10 * * *', '2df0f9944c627f00e2effabea0fe9070', 'postgres', 'postgres'),
+          (16, 'crm-steward-weekly', '40 10 * * 1', '3d0714ef6750f6ac5d56588cca23ed3a', 'postgres', 'postgres'));
+  r := r || jsonb_build_object('TC-SB475-V2', case when n = 0 and m = 0 then 'pass'
+         else format('FAIL: net refs %s; cron jobs outside the SB-576/SB-575 steward shape %s: %s', n, m, coalesce(jobs, 'none')) end);
   select count(*) into n from pg_constraint c
    where c.contype = 'f' and c.conrelid::regclass::text like 'crm\_%'
      and not exists (select 1 from pg_index x where x.indrelid = c.conrelid
