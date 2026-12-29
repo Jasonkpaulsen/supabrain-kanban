@@ -13,11 +13,11 @@
 // Surfaces: the JARVIS tab date header and Mon-Sun week strip on jarvis-pwa.html, index.html (same code, SB-616)
 // and jarvis-dashboard.html; the edit sheet's created/updated stamps; the card due-date chip and its overdue colour.
 //
-// TC-SB071-08a/08b are marked test.fail(): they pin a defect this spec found (a due_date is parsed as UTC
-// midnight, so a ticket shows overdue from 7 PM ET on the day BEFORE it is due). They run on every push and
-// report "expected to fail"; once the app is fixed they pass, Playwright reports them as failed, and the
-// test.fail() line must be removed in the fixing PR. TC-SB071-09a/09b use the same locators and must pass, so a
-// broken locator cannot hide inside 08a/08b.
+// TC-SB071-08a/08b pinned a defect this spec found (a due_date was parsed as UTC midnight, so a ticket showed
+// overdue from 7 PM ET on the day BEFORE it was due) with test.fail(). SB-939 fixed it (due_date is compared as an
+// ET calendar date) and removed both test.fail() lines, so 08a/08b now run as ordinary tests. TC-SB071-09a/09b use
+// the same locators and must pass, so a broken locator cannot hide inside 08a/08b. TC-SB939-01/02 add the
+// index.html chip and the jarvis-dashboard "Overdue" filter (matchesFlag) at the same instants.
 const { test, expect } = require('@playwright/test');
 const { login, loginPwa, pwaColumn, cardByTitle } = require('./fixture');
 const { PAYLOAD, SESSION } = require('./stub');
@@ -172,7 +172,6 @@ test.describe('SB-071 timezone boundaries, device in America/New_York @sb071', (
   const dashDue = (page) => cardByTitle(page, CARD).locator('.card-due');
 
   test('TC-SB071-08a (PWA) a ticket due 2026-12-25 is not overdue at 20:00 ET on 2026-12-24', async ({ page }) => {
-    test.fail(true, 'Known defect found by SB-071: new Date(due_date) parses YYYY-MM-DD as UTC midnight, which is 19:00 ET the day before, so the chip turns red the evening before the due date (jarvis-pwa.html / index.html renderCards). Remove this line in the PR that fixes it.');
     await pwaAt(page, '2026-12-25T01:00:00Z'); // Thu 2026-12-24 20:00 EST; UTC is already the 25th
     await pwaColumn(page, 'todo');
     await expect(pwaDue(page)).toBeVisible();
@@ -180,7 +179,6 @@ test.describe('SB-071 timezone boundaries, device in America/New_York @sb071', (
   });
 
   test('TC-SB071-08b (dashboard) a ticket due 2026-12-25 is not overdue at 20:00 ET on 2026-12-24', async ({ page }) => {
-    test.fail(true, 'Known defect found by SB-071: jarvis-dashboard.html renderCard and matchesFlag(overdue) compare new Date(due_date), UTC midnight, with now, so the card is overdue from 19:00 ET the day before. Remove this line in the PR that fixes it.');
     await dashAt(page, '2026-12-25T01:00:00Z');
     await expect(dashDue(page)).toBeVisible();
     await expect(dashDue(page)).not.toHaveClass(/overdue/, { timeout: 2000 });
@@ -197,5 +195,41 @@ test.describe('SB-071 timezone boundaries, device in America/New_York @sb071', (
     await dashAt(page, '2026-12-26T05:30:00Z');
     await expect(dashDue(page)).toBeVisible();
     await expect(dashDue(page)).toHaveClass(/overdue/);
+  });
+
+  // SB-939: cases SB-071 did not pin. Same instants as 08a/09a: 20:00 ET the evening before the due date (UTC is
+  // already the due date) is not overdue; 00:30 ET the day after is.
+  test('TC-SB939-01 (index.html) a ticket due 2026-12-25 is not overdue at 20:00 ET on 2026-12-24, overdue at 00:30 ET on 2026-12-26', async ({ page, browser }) => {
+    await pwaAt(page, '2026-12-25T01:00:00Z', { doc: '/index.html' }); // Thu 2026-12-24 20:00 EST
+    await pwaColumn(page, 'todo');
+    await expect(pwaDue(page)).toBeVisible();
+    expect(await pwaOverdue(page)).toBe(false);
+
+    const ctx = await browser.newContext({ timezoneId: 'America/New_York', locale: 'en-US', serviceWorkers: 'block' });
+    const p = await ctx.newPage();
+    await pwaAt(p, '2026-12-26T05:30:00Z', { doc: '/index.html' }); // Sat 2026-12-26 00:30 EST
+    await pwaColumn(p, 'todo');
+    await expect(pwaDue(p)).toBeVisible();
+    expect(await pwaOverdue(p)).toBe(true);
+    await ctx.close();
+  });
+
+  test('TC-SB939-02 (dashboard) the Overdue filter (matchesFlag) skips a ticket due 2026-12-25 at 20:00 ET on 2026-12-24 and matches it at 00:30 ET on 2026-12-26', async ({ page, browser }) => {
+    const it = tzPayload().items.find((i) => i.title === CARD);
+    await dashAt(page, '2026-12-25T01:00:00Z'); // Thu 2026-12-24 20:00 EST
+    await expect(dashDue(page)).toBeVisible();
+    await page.selectOption('#flag-filter', 'overdue');
+    await expect(cardByTitle(page, CARD)).toHaveCount(0);
+    expect(await page.evaluate((x) => !!matchesFlag(allItems.find((i) => i.id === x)), it.id)).toBe(false);
+
+    const ctx = await browser.newContext({ timezoneId: 'America/New_York', locale: 'en-US', serviceWorkers: 'block' });
+    const d = await ctx.newPage();
+    await dashAt(d, '2026-12-26T05:30:00Z'); // Sat 2026-12-26 00:30 EST
+    await expect(dashDue(d)).toBeVisible();
+    await d.selectOption('#flag-filter', 'overdue');
+    await expect(cardByTitle(d, CARD)).toHaveCount(1);
+    await expect(dashDue(d)).toHaveClass(/overdue/);
+    expect(await d.evaluate((x) => !!matchesFlag(allItems.find((i) => i.id === x)), it.id)).toBe(true);
+    await ctx.close();
   });
 });

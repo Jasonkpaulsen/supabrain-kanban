@@ -945,6 +945,12 @@ async function tglAgentAuto(btn){
   }catch(e){toast('Automation update failed','error');}
   btn.disabled=false;
 }
+/* SB-939: due_date is a plain calendar date (YYYY-MM-DD) meant as an Eastern Time day. new Date('YYYY-MM-DD')
+   parses it as UTC midnight, 19:00/20:00 ET the day before, so cards turned overdue the evening before they were
+   due. Compare it as a string with today's ET date instead: overdue only once the ET date is later than the due
+   date, on any device time zone and across both DST changes. */
+function etTodayStr(){var p={};new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).forEach(function(x){p[x.type]=x.value;});return p.year+'-'+p.month+'-'+p.day;}
+function isPastDue(due){var d=String(due||'').slice(0,10);return /^\d{4}-\d{2}-\d{2}$/.test(d)&&d<etTodayStr();}
 function renderCards(){
 var lane=curCol===LANE;
 var filtered=filterItems().filter(function(i){return lane?inLane(i):(i.status===curCol&&!inLane(i));});
@@ -954,7 +960,7 @@ if(!filtered.length)h='<div class="cards-empty">'+(lane?'Nothing waiting on Jaso
 filtered.forEach(function(it){
 var dom=iDom(it),stripe=dom?(DC[dom]||'var(--tx-d)'):'var(--tx-d)';
 var lbs='';if(it.labels&&it.labels.length)it.labels.forEach(function(lb){lbs+='<span class="card-label" style="background:'+esc(lb.color)+'">'+esc(lb.name)+'</span>';});
-var dueH='';if(it.due_date){var ov=new Date(it.due_date)<new Date()&&curCol!=='done'&&curCol!=='cancelled'&&curCol!=='on_hold'&&curCol!=='blocked';dueH='<span style="'+(ov?'color:var(--red)':'')+'">📅 '+it.due_date+'</span>';}
+var dueH='';if(it.due_date){var ov=isPastDue(it.due_date)&&curCol!=='done'&&curCol!=='cancelled'&&curCol!=='on_hold'&&curCol!=='blocked';dueH='<span style="'+(ov?'color:var(--red)':'')+'">📅 '+it.due_date+'</span>';}
 var cmtH=it.comment_count>0?'<span>💬 '+it.comment_count+'</span>':'';
 /* SB-203: Assignee chip */
 var assigneeH='';
