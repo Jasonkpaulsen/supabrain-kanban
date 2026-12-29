@@ -917,8 +917,14 @@ function populateDomainChips(){
   var seen={}; allProjects.forEach(function(p){ if(p.domain&&!seen[p.domain]){seen[p.domain]=true; var ch=document.createElement('span'); ch.className='chip'; ch.dataset.domain=p.domain; ch.innerHTML='<span class="dot" style="background:'+(DOMAIN_COLORS[p.domain]||'var(--text-dim)')+'"></span>'+esc(p.domain); c.appendChild(ch); } });
   c.querySelectorAll('.chip').forEach(function(x){ x.classList.toggle('active',x.dataset.domain===domainFilter); });
 }
+/* SB-939: due_date is a plain calendar date (YYYY-MM-DD) meant as an Eastern Time day. new Date('YYYY-MM-DD')
+   parses it as UTC midnight, 19:00/20:00 ET the day before, so cards turned overdue the evening before they were
+   due. Compare it as a string with today's ET date instead: overdue only once the ET date is later than the due
+   date, on any device time zone and across both DST changes. */
+function etTodayStr(){var p={};new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).forEach(function(x){p[x.type]=x.value;});return p.year+'-'+p.month+'-'+p.day;}
+function isPastDue(due){var d=String(due||'').slice(0,10);return /^\d{4}-\d{2}-\d{2}$/.test(d)&&d<etTodayStr();}
 function itemHasLabel(item,name){ return(item.labels||[]).some(function(lb){return lb.name===name;}); }
-function matchesFlag(item){ if(flagFilter==='all')return true; if(flagFilter==='overdue')return item.due_date&&new Date(item.due_date)<new Date()&&item.status!=='done'&&item.status!=='on_hold'&&item.status!=='blocked'; if(flagFilter==='has_due')return!!item.due_date; if(flagFilter==='no_due')return!item.due_date; if(flagFilter==='compliance')return isCompliance(item); if(flagFilter==='has_comments')return(item.comment_count||0)>0; if(flagFilter==='unassigned')return!item.agent_name; return true; }
+function matchesFlag(item){ if(flagFilter==='all')return true; if(flagFilter==='overdue')return item.due_date&&isPastDue(item.due_date)&&item.status!=='done'&&item.status!=='on_hold'&&item.status!=='blocked'; if(flagFilter==='has_due')return!!item.due_date; if(flagFilter==='no_due')return!item.due_date; if(flagFilter==='compliance')return isCompliance(item); if(flagFilter==='has_comments')return(item.comment_count||0)>0; if(flagFilter==='unassigned')return!item.agent_name; return true; }
 function filterItems(){
   return allItems.filter(function(item){
     if(currentProject!=='all'&&item.project_id!==currentProject)return false;
@@ -1010,7 +1016,7 @@ async function toggleAgentAutomation(btn){
 function buildCard(item, st, singleProject, lane){
   var dom=itemDomain(item), stripe=dom?(DOMAIN_COLORS[dom]||'var(--text-dim)'):'var(--text-dim)';
   var labels=''; if(item.labels&&item.labels.length) item.labels.forEach(function(lb){labels+='<span class="card-label" style="background:'+esc(lb.color)+'">'+esc(lb.name)+'</span>';});
-  var dueHtml=''; if(item.due_date){var isOv=new Date(item.due_date)<new Date()&&st!=='done'&&st!=='cancelled'&&st!=='on_hold'&&st!=='blocked'; dueHtml='<span class="card-due'+(isOv?' overdue':'')+'">📅 '+item.due_date+'</span>';}
+  var dueHtml=''; if(item.due_date){var isOv=isPastDue(item.due_date)&&st!=='done'&&st!=='cancelled'&&st!=='on_hold'&&st!=='blocked'; dueHtml='<span class="card-due'+(isOv?' overdue':'')+'">📅 '+item.due_date+'</span>';}
   var commentHtml=item.comment_count>0?'<span class="card-comments">💬 '+item.comment_count+'</span>':'';
   /* SB-352 — the agent chip no longer doubles as the unassigned marker.
      An item with a human assignee and no agent is assigned, so it must not
