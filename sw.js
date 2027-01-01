@@ -32,7 +32,7 @@
 //         from the stored row, so it can no longer say "Updated" for a level it did not save
 //         (authority-editor-ui.js). v23 so installed apps fetch the new module instead of the cached v22
 //         one; the shell is unchanged.
-const CACHE_NAME = 'jarvis-pwa-v23';
+const CACHE_NAME = 'jarvis-pwa-v24';
 const SUPABASE_HOST = 'hzqqvbvhnzmgqivfigej.supabase.co';
 
 // App shell files to precache
