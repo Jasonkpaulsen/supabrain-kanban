@@ -1048,6 +1048,9 @@ function closeMoveSheet(){document.getElementById('move-bg').classList.remove('o
    is then re-read so the card shows what the server stored. A refusal is shown
    exactly as the database wrote it. */
 async function dbMessage(r,what){var raw='';try{raw=await r.text();}catch(e){}var m='';try{var b=JSON.parse(raw);m=b.message||b.error_description||b.error||b.hint||'';}catch(e){}return m||((what||'Decision')+' failed (HTTP '+r.status+')');}
+/* SB-776: an approval-gate refusal on save also says how to approve. */
+var SB776_APPROVE_HINT='To approve: long-press the card and choose Approve.';
+function saveErrText(m){m=m||'';return /^Approval required/.test(m)?m+' '+SB776_APPROVE_HINT:m;}
 async function runDecision(it,d,note){
   if(deciding||!it)return;
   if(offlineGuard())return;
@@ -1241,13 +1244,14 @@ document.getElementById('btn-save').addEventListener('click',async function(){
   try{var h=await hdr();var itemId;
     if(editItem){var r=await fetch(SB_URL+'/rest/v1/work_items?id=eq.'+editItem.id,{method:'PATCH',headers:Object.assign({},h,{'Prefer':'return=representation'}),body:JSON.stringify(data)});if(!r.ok)throw new Error(await dbMessage(r,'Update'));itemId=editItem.id;}
     else{data.sort_order=items.filter(function(i){return i.status===data.status;}).length;var r=await fetch(SB_URL+'/rest/v1/work_items',{method:'POST',headers:Object.assign({},h,{'Prefer':'return=representation'}),body:JSON.stringify(data)});if(!r.ok)throw new Error(await dbMessage(r,'Create'));var rows=await r.json();itemId=rows[0].id;}
-    await fetch(SB_URL+'/rest/v1/work_item_labels?work_item_id=eq.'+itemId,{method:'DELETE',headers:h});
-    if(selLbls.length){var lr=selLbls.map(function(lid){return{work_item_id:itemId,label_id:lid};});await fetch(SB_URL+'/rest/v1/work_item_labels',{method:'POST',headers:h,body:JSON.stringify(lr)});}
+    /* SB-776: the label calls were unchecked; a refusal now shows the database's reason. */
+    var dr=await fetch(SB_URL+'/rest/v1/work_item_labels?work_item_id=eq.'+itemId,{method:'DELETE',headers:h});if(!dr.ok)throw new Error(await dbMessage(dr,'Label update'));
+    if(selLbls.length){var lr=selLbls.map(function(lid){return{work_item_id:itemId,label_id:lid};});var pr=await fetch(SB_URL+'/rest/v1/work_item_labels',{method:'POST',headers:h,body:JSON.stringify(lr)});if(!pr.ok)throw new Error(await dbMessage(pr,'Label update'));}
     // Capture the mode first: closeModal() nulls editItem, so reading it
     // afterwards always reported a create, even on an edit (SB-344).
     var wasEdit=!!editItem;
     closeModal();toast(wasEdit?'Updated':'Created');await loadAll();
-  }catch(e){toast('Save error: '+e.message,'error');}
+  }catch(e){toast('Save error: '+saveErrText(e.message),'error',6000);}
 });
 document.getElementById('btn-del').addEventListener('click',async function(){
   if(offlineGuard())return;
